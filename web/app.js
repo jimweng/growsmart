@@ -1176,6 +1176,7 @@ async function renderVideoSummaries() {
       <p class="ai-hint" style="margin:4px 0;">${escapeHTML(v.channel || '')}${v.publishedAt ? ' · ' + v.publishedAt : ''}</p>
       ${(v.ageStages || []).length > 0 ? `<p style="margin:4px 0;font-size:12px;color:var(--accent);">適用：${v.ageStages.map(escapeHTML).join('、')}</p>` : ''}
       <div>${renderSummaryMarkdown(v.summaryMd)}</div>
+      ${v.medicalAdvice ? '<p class="ai-hint" style="margin:8px 0;">本摘要僅供衛教參考，請以醫師診斷為準。</p>' : ''}
       <a href="${escapeHTML(v.url)}" target="_blank" rel="noopener noreferrer" style="font-size:13px;">▶ 觀看原始影片</a>
     </div>
   `).join('');
@@ -1243,8 +1244,7 @@ function initVideoStageFilter() {
   });
 }
 
-// Builds the topic <option> list from whatever categories actually exist in the data
-// (categories are free text typed into scripts/analyze-video.sh, not a fixed enum).
+// Builds the topic <option> list from the categories that exist in the data.
 function populateVideoTopicOptions(summaries) {
   const select = $('video-topic-filter');
   const topics = [...new Set(summaries.map(v => v.category).filter(Boolean))].sort();

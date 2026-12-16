@@ -93,6 +93,27 @@ Docker Compose 自動帶入，無需手動設定。若需覆寫：
 
 ---
 
+## 影片分析
+
+`video-worker` 掃描頻道、用 NotebookLM 摘要、用 Claude 分類，審核後才會公開。需要已登入的 `nlm` 與 `claude`。
+
+第一次使用：先啟動網站一次以建立資料表，再建立限權帳號並設定密碼。
+
+```bash
+docker exec -i growsmart-db psql -U growsmart -d growsmart < scripts/video-worker-role.sql
+docker exec -it growsmart-db psql -U growsmart -d growsmart -c '\password growsmart_video_worker'
+```
+
+```bash
+go build -o video-worker ./cmd/video-worker
+export DB_PORT=5434 DB_USER=growsmart_video_worker DB_PASSWORD=你設定的密碼
+./video-worker run --limit 10
+./video-worker review
+./video-worker approve <analysis_id>
+```
+
+---
+
 ## 功能
 
 - WHO 成長曲線（0–18 歲，身高；0–10 歲，體重）
