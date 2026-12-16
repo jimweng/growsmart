@@ -4,12 +4,16 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"time"
 
 	"github.com/lib/pq"
 )
+
+// ErrChildNotFound means the child does not exist or belongs to another user.
+var ErrChildNotFound = errors.New("child not found")
 
 // DB wraps the connection pool.
 type DB struct {
@@ -452,7 +456,7 @@ func (d *DB) GetChild(id, userID string) (Child, error) {
 	)
 	c, err := scanChild(row)
 	if err == sql.ErrNoRows {
-		return c, fmt.Errorf("child not found")
+		return c, ErrChildNotFound
 	}
 	return c, err
 }

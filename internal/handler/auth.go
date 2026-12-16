@@ -84,32 +84,48 @@ var stateSecret = func() []byte {
 	return b
 }()
 
-// makeState returns a self-verifying CSRF token: nonce.timestamp.hmac.
-// No cookie is needed — the OAuth provider echoes this value back verbatim
-// in the callback's "state" query param, and we verify the signature here.
-func makeState() string {
-	nonce := randomState()
-	ts := strconv.FormatInt(time.Now().Unix(), 10)
-	payload := nonce + "." + ts
+func signState(s string) string {
 	mac := hmac.New(sha256.New, stateSecret)
-	mac.Write([]byte(payload))
-	sig := hex.EncodeToString(mac.Sum(nil))
-	return payload + "." + sig
+	mac.Write([]byte(s))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// sessionBinding identifies a session inside a state token without revealing it.
+func sessionBinding(sessionToken string) string {
+	return signState("session:" + sessionToken)
+}
+
+// makeState returns a self-verifying CSRF token: nonce.timestamp.binding.hmac.
+// No state cookie is needed — the OAuth provider echoes this value back verbatim
+// in the callback's "state" query param, and we verify the signature here.
+// The binding records which session (if any) started the flow, so that a callback
+// URL made by someone else cannot link their identity to the visitor's account.
+func makeState(r *http.Request) string {
+	token := ""
+	if c, err := r.Cookie("gs_session"); err == nil {
+		token = c.Value
+	}
+	payload := randomState() + "." + strconv.FormatInt(time.Now().Unix(), 10) + "." + sessionBinding(token)
+	return payload + "." + signState("state:"+payload)
+}
+
+// stateStartedBy reports whether a state that passed verifyState was created
+// by the given session.
+func stateStartedBy(state, sessionToken string) bool {
+	parts := strings.Split(state, ".")
+	return len(parts) == 4 && hmac.Equal([]byte(parts[2]), []byte(sessionBinding(sessionToken)))
 }
 
 func verifyState(state string) bool {
-	parts := strings.SplitN(state, ".", 3)
-	if len(parts) != 3 {
+	parts := strings.Split(state, ".")
+	if len(parts) != 4 {
 		return false
 	}
-	nonce, ts, sig := parts[0], parts[1], parts[2]
-	mac := hmac.New(sha256.New, stateSecret)
-	mac.Write([]byte(nonce + "." + ts))
-	expected := hex.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(sig), []byte(expected)) {
+	payload := strings.Join(parts[:3], ".")
+	if !hmac.Equal([]byte(parts[3]), []byte(signState("state:"+payload))) {
 		return false
 	}
-	tsInt, err := strconv.ParseInt(ts, 10, 64)
+	tsInt, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil {
 		return false
 	}
@@ -181,7 +197,7 @@ func (h *Handler) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "Google OAuth not configured")
 		return
 	}
-	http.Redirect(w, r, cfg.AuthCodeURL(makeState(), oauth2.AccessTypeOnline), http.StatusFound)
+	http.Redirect(w, r, cfg.AuthCodeURL(makeState(r), oauth2.AccessTypeOnline), http.StatusFound)
 }
 
 func (h *Handler) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
@@ -236,7 +252,7 @@ func (h *Handler) handleFacebookLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "Facebook OAuth not configured")
 		return
 	}
-	http.Redirect(w, r, cfg.AuthCodeURL(makeState(), oauth2.AccessTypeOnline), http.StatusFound)
+	http.Redirect(w, r, cfg.AuthCodeURL(makeState(r), oauth2.AccessTypeOnline), http.StatusFound)
 }
 
 func (h *Handler) handleFacebookCallback(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +314,7 @@ func (h *Handler) handleLineLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "LINE OAuth not configured")
 		return
 	}
-	http.Redirect(w, r, cfg.AuthCodeURL(makeState()), http.StatusFound)
+	http.Redirect(w, r, cfg.AuthCodeURL(makeState(r)), http.StatusFound)
 }
 
 func (h *Handler) handleLineCallback(w http.ResponseWriter, r *http.Request) {
@@ -348,6 +364,10 @@ func fetchLINEUserInfo(accessToken string) (map[string]string, error) {
 // ─── Guest login ────────────────────────────────────────────────────────────
 
 func (h *Handler) handleGuestLogin(w http.ResponseWriter, r *http.Request) {
+	if _, _, loggedIn := h.currentSession(r); loggedIn {
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
 	h.finishLogin(w, r, "guest", randomState(), "", "訪客", "")
 }
 
@@ -392,6 +412,16 @@ func (h *Handler) handleDeleteIdentity(w http.ResponseWriter, r *http.Request) {
 
 // ─── Shared login finisher ────────────────────────────────────────────────────
 
+// currentSession returns the request's session token and user, if it is valid.
+func (h *Handler) currentSession(r *http.Request) (string, db.User, bool) {
+	cookie, err := r.Cookie("gs_session")
+	if err != nil {
+		return "", db.User{}, false
+	}
+	u, err := h.db.GetSessionUser(cookie.Value)
+	return cookie.Value, u, err == nil
+}
+
 // finishLogin resolves (provider, providerID) to a user account and starts a session.
 //
 // Three cases:
@@ -403,20 +433,21 @@ func (h *Handler) handleDeleteIdentity(w http.ResponseWriter, r *http.Request) {
 //     merge that account's data into the current one instead of switching
 //     into it — otherwise "綁定" would silently log the user into their old
 //     account and hide whatever they'd built up under the current session.
+//     Only allowed when this same session started the OAuth flow; otherwise
+//     an attacker could send a victim a callback URL carrying the attacker's
+//     identity and then log into the victim's account with it.
 //  3. Otherwise -> create a brand-new account.
 func (h *Handler) finishLogin(w http.ResponseWriter, r *http.Request, provider, providerID, email, name, avatarURL string) {
+	token, cur, loggedIn := h.currentSession(r)
+	if loggedIn && !stateStartedBy(r.URL.Query().Get("state"), token) {
+		writeError(w, 400, "登入流程與目前的帳號不符，請回到首頁重新操作")
+		return
+	}
+
 	existingUserID, err := h.db.FindIdentityUser(provider, providerID)
 	if err != nil {
 		writeError(w, 500, "lookup failed: "+err.Error())
 		return
-	}
-
-	var cur db.User
-	var loggedIn bool
-	if cookie, cerr := r.Cookie("gs_session"); cerr == nil {
-		if u, uerr := h.db.GetSessionUser(cookie.Value); uerr == nil {
-			cur, loggedIn = u, true
-		}
 	}
 
 	targetUserID := existingUserID
@@ -456,7 +487,7 @@ func (h *Handler) finishLogin(w http.ResponseWriter, r *http.Request, provider, 
 	// Assign any pre-existing unowned children to this user (first-login migration)
 	h.db.ClaimUnownedChildren(targetUserID)
 
-	token, err := h.db.CreateSession(targetUserID)
+	token, err = h.db.CreateSession(targetUserID)
 	if err != nil {
 		writeError(w, 500, "failed to create session")
 		return

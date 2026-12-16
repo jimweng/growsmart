@@ -6,7 +6,9 @@ DB_NAME    ?= growsmart
 PORT       ?= 8090
 PROXY_PORT ?= 9999
 
-.PHONY: db proxy run up down build
+.PHONY: db proxy run up down build test-db test
+
+TEST_DB_PORT ?= 55439
 
 # Start only PostgreSQL in Docker
 db:
@@ -30,6 +32,16 @@ run-bin: db build
 	DB_HOST=$(DB_HOST) DB_PORT=$(DB_PORT) DB_USER=$(DB_USER) \
 	DB_PASSWORD=$(DB_PASS) DB_NAME=$(DB_NAME) PORT=$(PORT) \
 	./growsmart-bin
+
+# Throwaway in-memory PostgreSQL for tests (never the real growsmart-db)
+test-db:
+	docker run -d --rm --name growsmart-test-db --tmpfs /var/lib/postgresql/data \
+	  -e POSTGRES_USER=growsmart -e POSTGRES_PASSWORD=growsmart -e POSTGRES_DB=growsmart_test \
+	  -p 127.0.0.1:$(TEST_DB_PORT):5432 postgres:16-alpine
+
+# Run all tests; start the database first with `make test-db`
+test:
+	GROWSMART_TEST_DB_PORT=$(TEST_DB_PORT) go test -count=1 ./...
 
 # Full stack: proxy on host + app+db in Docker
 # Terminal 1: make proxy

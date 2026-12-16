@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -112,6 +113,17 @@ func (h *Handler) childrenSub(w http.ResponseWriter, r *http.Request) {
 	// /api/children/:id
 	if len(parts) == 1 {
 		h.childByID(w, r, childID)
+		return
+	}
+
+	// Everything below is keyed by child ID only, so check ownership here.
+	user, _ := userFromCtx(r)
+	if _, err := h.db.GetChild(childID, user.ID); err != nil {
+		if errors.Is(err, db.ErrChildNotFound) {
+			writeError(w, 404, err.Error())
+		} else {
+			writeError(w, 500, err.Error())
+		}
 		return
 	}
 
