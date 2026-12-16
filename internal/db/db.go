@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/lib/pq"
+	_ "github.com/lib/pq"
 )
 
 // ErrChildNotFound means the child does not exist or belongs to another user.
@@ -58,19 +58,6 @@ type VisionRecord struct {
 	RightSph  *float64 `json:"rightSph"`
 	RightCyl  *float64 `json:"rightCyl"`
 	Note      string   `json:"note"`
-}
-
-// VideoSummary represents an AI-generated summary of a parenting/pediatric YouTube video.
-type VideoSummary struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Channel     string `json:"channel"`
-	URL         string `json:"url"`
-	Category    string `json:"category"`
-	SummaryMD   string   `json:"summaryMd"`
-	AgeStages   []string `json:"ageStages"`
-	PublishedAt string   `json:"publishedAt"`
-	CreatedAt   string   `json:"createdAt"`
 }
 
 func getenv(key, fallback string) string {
@@ -188,12 +175,12 @@ func (d *DB) Migrate() error {
 		 SELECT id, provider, provider_id, email, name, avatar_url FROM users
 		 ON CONFLICT (provider, provider_id) DO NOTHING`,
 	}
-	for _, s := range stmts {
+	for _, s := range append(stmts, videoMigrations...) {
 		if _, err := d.pool.Exec(s); err != nil {
 			return fmt.Errorf("migrate %q: %w", s[:min(len(s), 40)], err)
 		}
 	}
-	return nil
+	return d.logSkippedLegacyVideos()
 }
 
 func min(a, b int) int {
@@ -580,32 +567,6 @@ func (d *DB) AddVisionRecord(childID, date string, leftSph, leftCyl, rightSph, r
 		childID, date, leftSph, leftCyl, rightSph, rightCyl, note,
 	).Scan(&v.ID, &v.ChildID, &v.ExamDate, &v.LeftSph, &v.LeftCyl, &v.RightSph, &v.RightCyl, &v.Note)
 	return v, err
-}
-
-// ListVideoSummaries returns parenting/pediatric video summaries, newest first.
-// This is public content (not user-scoped) — curated by admin via scripts/analyze-video.sh.
-func (d *DB) ListVideoSummaries() ([]VideoSummary, error) {
-	rows, err := d.pool.Query(
-		`SELECT id, title, COALESCE(channel,''), url, COALESCE(category,''), summary_md, age_stages,
-		        COALESCE(TO_CHAR(published_at,'YYYY-MM-DD'),''), TO_CHAR(created_at,'YYYY-MM-DD')
-		 FROM video_summaries ORDER BY COALESCE(published_at, created_at::date) DESC, created_at DESC`,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var vs []VideoSummary
-	for rows.Next() {
-		var v VideoSummary
-		if err := rows.Scan(&v.ID, &v.Title, &v.Channel, &v.URL, &v.Category, &v.SummaryMD, pq.Array(&v.AgeStages), &v.PublishedAt, &v.CreatedAt); err != nil {
-			return nil, err
-		}
-		vs = append(vs, v)
-	}
-	if vs == nil {
-		vs = []VideoSummary{}
-	}
-	return vs, nil
 }
 
 func (d *DB) DeleteVisionRecord(childID, recordID string) error {

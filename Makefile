@@ -41,7 +41,7 @@ test-db:
 
 # Run all tests; start the database first with `make test-db`
 test:
-	GROWSMART_TEST_DB_PORT=$(TEST_DB_PORT) go test -count=1 ./...
+	GROWSMART_TEST_DB_PORT=$(TEST_DB_PORT) go test -p 1 -count=1 ./...
 
 # Full stack: proxy on host + app+db in Docker
 # Terminal 1: make proxy
