@@ -8,7 +8,7 @@ import (
 	"os"
 	"time"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // DB wraps the connection pool.
@@ -42,6 +42,31 @@ type Measurement struct {
 	MeasureDate string   `json:"date"` // YYYY-MM-DD
 	HeightCm    *float64 `json:"height"`
 	WeightKg    *float64 `json:"weight"`
+}
+
+// VisionRecord represents a single eye exam record.
+type VisionRecord struct {
+	ID        string   `json:"id"`
+	ChildID   string   `json:"childId"`
+	ExamDate  string   `json:"date"` // YYYY-MM-DD
+	LeftSph   *float64 `json:"leftSph"`
+	LeftCyl   *float64 `json:"leftCyl"`
+	RightSph  *float64 `json:"rightSph"`
+	RightCyl  *float64 `json:"rightCyl"`
+	Note      string   `json:"note"`
+}
+
+// VideoSummary represents an AI-generated summary of a parenting/pediatric YouTube video.
+type VideoSummary struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Channel     string `json:"channel"`
+	URL         string `json:"url"`
+	Category    string `json:"category"`
+	SummaryMD   string   `json:"summaryMd"`
+	AgeStages   []string `json:"ageStages"`
+	PublishedAt string   `json:"publishedAt"`
+	CreatedAt   string   `json:"createdAt"`
 }
 
 func getenv(key, fallback string) string {
@@ -121,6 +146,43 @@ func (d *DB) Migrate() error {
 			expires_at TIMESTAMPTZ NOT NULL
 		)`,
 		`ALTER TABLE children ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id)`,
+		`CREATE TABLE IF NOT EXISTS vision_records (
+			id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			child_id   UUID NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+			exam_date  DATE NOT NULL,
+			left_sph   NUMERIC(5,2),
+			left_cyl   NUMERIC(5,2),
+			right_sph  NUMERIC(5,2),
+			right_cyl  NUMERIC(5,2),
+			note       TEXT,
+			created_at TIMESTAMPTZ DEFAULT NOW(),
+			UNIQUE (child_id, exam_date)
+		)`,
+		`CREATE TABLE IF NOT EXISTS video_summaries (
+			id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			title        TEXT NOT NULL,
+			channel      TEXT,
+			url          TEXT NOT NULL,
+			category     TEXT,
+			summary_md   TEXT NOT NULL,
+			published_at DATE,
+			created_at   TIMESTAMPTZ DEFAULT NOW()
+		)`,
+		`ALTER TABLE video_summaries ADD COLUMN IF NOT EXISTS age_stages TEXT[] DEFAULT '{}'`,
+		`CREATE TABLE IF NOT EXISTS identities (
+			id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			provider    TEXT NOT NULL,
+			provider_id TEXT NOT NULL,
+			email       TEXT,
+			name        TEXT,
+			avatar_url  TEXT,
+			created_at  TIMESTAMPTZ DEFAULT NOW(),
+			UNIQUE (provider, provider_id)
+		)`,
+		`INSERT INTO identities (user_id, provider, provider_id, email, name, avatar_url)
+		 SELECT id, provider, provider_id, email, name, avatar_url FROM users
+		 ON CONFLICT (provider, provider_id) DO NOTHING`,
 	}
 	for _, s := range stmts {
 		if _, err := d.pool.Exec(s); err != nil {
@@ -188,17 +250,101 @@ func (d *DB) ClearAIConversation(childID string) error {
 
 // ─── Users & Sessions ────────────────────────────────────────────────────────
 
-func (d *DB) UpsertUser(provider, providerID, email, name, avatarURL string) (User, error) {
-	var u User
+// Identity represents one OAuth provider linked to a user account.
+type Identity struct {
+	Provider  string `json:"provider"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatarUrl"`
+	CreatedAt string `json:"createdAt"`
+}
+
+// FindIdentityUser returns the user_id owning this (provider, providerID), or "" if unbound.
+func (d *DB) FindIdentityUser(provider, providerID string) (string, error) {
+	var userID string
 	err := d.pool.QueryRow(
+		`SELECT user_id FROM identities WHERE provider=$1 AND provider_id=$2`,
+		provider, providerID,
+	).Scan(&userID)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return userID, err
+}
+
+// CreateUserWithIdentity creates a brand-new user account plus its first identity.
+func (d *DB) CreateUserWithIdentity(provider, providerID, email, name, avatarURL string) (User, error) {
+	tx, err := d.pool.Begin()
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback()
+
+	var u User
+	if err := tx.QueryRow(
 		`INSERT INTO users (provider, provider_id, email, name, avatar_url)
 		 VALUES ($1,$2,$3,$4,$5)
-		 ON CONFLICT (provider, provider_id) DO UPDATE
-		   SET email=$3, name=$4, avatar_url=$5
 		 RETURNING id, provider, COALESCE(email,''), COALESCE(name,''), COALESCE(avatar_url,'')`,
 		provider, providerID, email, name, avatarURL,
-	).Scan(&u.ID, &u.Provider, &u.Email, &u.Name, &u.AvatarURL)
-	return u, err
+	).Scan(&u.ID, &u.Provider, &u.Email, &u.Name, &u.AvatarURL); err != nil {
+		return User{}, err
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO identities (user_id, provider, provider_id, email, name, avatar_url) VALUES ($1,$2,$3,$4,$5,$6)`,
+		u.ID, provider, providerID, email, name, avatarURL,
+	); err != nil {
+		return User{}, err
+	}
+	return u, tx.Commit()
+}
+
+// LinkIdentity attaches a new OAuth provider to an already-existing user account.
+func (d *DB) LinkIdentity(userID, provider, providerID, email, name, avatarURL string) error {
+	_, err := d.pool.Exec(
+		`INSERT INTO identities (user_id, provider, provider_id, email, name, avatar_url)
+		 VALUES ($1,$2,$3,$4,$5,$6)
+		 ON CONFLICT (provider, provider_id) DO UPDATE
+		   SET email=$4, name=$5, avatar_url=$6`,
+		userID, provider, providerID, email, name, avatarURL,
+	)
+	return err
+}
+
+// CountIdentities returns how many providers are linked to a user account.
+func (d *DB) CountIdentities(userID string) (int, error) {
+	var n int
+	err := d.pool.QueryRow(`SELECT COUNT(*) FROM identities WHERE user_id=$1`, userID).Scan(&n)
+	return n, err
+}
+
+// DeleteIdentity unlinks a provider from a user account.
+func (d *DB) DeleteIdentity(userID, provider string) error {
+	_, err := d.pool.Exec(`DELETE FROM identities WHERE user_id=$1 AND provider=$2`, userID, provider)
+	return err
+}
+
+// ListIdentities returns all providers linked to a user account.
+func (d *DB) ListIdentities(userID string) ([]Identity, error) {
+	rows, err := d.pool.Query(
+		`SELECT provider, COALESCE(name,''), COALESCE(avatar_url,''), TO_CHAR(created_at,'YYYY-MM-DD')
+		 FROM identities WHERE user_id=$1 ORDER BY created_at`,
+		userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []Identity
+	for rows.Next() {
+		var i Identity
+		if err := rows.Scan(&i.Provider, &i.Name, &i.AvatarURL, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		ids = append(ids, i)
+	}
+	if ids == nil {
+		ids = []Identity{}
+	}
+	return ids, nil
 }
 
 func (d *DB) CreateSession(userID string) (string, error) {
@@ -239,6 +385,31 @@ func (d *DB) DeleteSession(token string) error {
 func (d *DB) ClaimUnownedChildren(userID string) error {
 	_, err := d.pool.Exec(`UPDATE children SET user_id=$1 WHERE user_id IS NULL`, userID)
 	return err
+}
+
+// MergeUsers folds dropID's account into keepID's: all children (and their
+// measurements/vision/AI history via FK) and identities move to keepID, then
+// the now-empty dropID account is deleted. Used when a user binds a provider
+// from settings that already has its own separate account from a past login.
+func (d *DB) MergeUsers(keepID, dropID string) error {
+	if keepID == dropID {
+		return nil
+	}
+	tx, err := d.pool.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE children SET user_id=$1 WHERE user_id=$2`, keepID, dropID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE identities SET user_id=$1 WHERE user_id=$2`, keepID, dropID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM users WHERE id=$1`, dropID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ─── Children ────────────────────────────────────────────────────────────────
@@ -365,6 +536,82 @@ func (d *DB) DeleteMeasurement(childID, measureID string) error {
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return fmt.Errorf("measurement not found")
+	}
+	return nil
+}
+
+// ─── Vision records ───────────────────────────────────────────────────────────
+
+func (d *DB) ListVisionRecords(childID string) ([]VisionRecord, error) {
+	rows, err := d.pool.Query(
+		`SELECT id, child_id, TO_CHAR(exam_date,'YYYY-MM-DD'), left_sph, left_cyl, right_sph, right_cyl, COALESCE(note,'')
+		 FROM vision_records WHERE child_id=$1 ORDER BY exam_date`,
+		childID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var vs []VisionRecord
+	for rows.Next() {
+		var v VisionRecord
+		if err := rows.Scan(&v.ID, &v.ChildID, &v.ExamDate, &v.LeftSph, &v.LeftCyl, &v.RightSph, &v.RightCyl, &v.Note); err != nil {
+			return nil, err
+		}
+		vs = append(vs, v)
+	}
+	if vs == nil {
+		vs = []VisionRecord{}
+	}
+	return vs, nil
+}
+
+func (d *DB) AddVisionRecord(childID, date string, leftSph, leftCyl, rightSph, rightCyl *float64, note string) (VisionRecord, error) {
+	var v VisionRecord
+	err := d.pool.QueryRow(
+		`INSERT INTO vision_records (child_id, exam_date, left_sph, left_cyl, right_sph, right_cyl, note)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7)
+		 ON CONFLICT (child_id, exam_date) DO UPDATE SET left_sph=$3, left_cyl=$4, right_sph=$5, right_cyl=$6, note=$7
+		 RETURNING id, child_id, TO_CHAR(exam_date,'YYYY-MM-DD'), left_sph, left_cyl, right_sph, right_cyl, COALESCE(note,'')`,
+		childID, date, leftSph, leftCyl, rightSph, rightCyl, note,
+	).Scan(&v.ID, &v.ChildID, &v.ExamDate, &v.LeftSph, &v.LeftCyl, &v.RightSph, &v.RightCyl, &v.Note)
+	return v, err
+}
+
+// ListVideoSummaries returns parenting/pediatric video summaries, newest first.
+// This is public content (not user-scoped) — curated by admin via scripts/analyze-video.sh.
+func (d *DB) ListVideoSummaries() ([]VideoSummary, error) {
+	rows, err := d.pool.Query(
+		`SELECT id, title, COALESCE(channel,''), url, COALESCE(category,''), summary_md, age_stages,
+		        COALESCE(TO_CHAR(published_at,'YYYY-MM-DD'),''), TO_CHAR(created_at,'YYYY-MM-DD')
+		 FROM video_summaries ORDER BY COALESCE(published_at, created_at::date) DESC, created_at DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var vs []VideoSummary
+	for rows.Next() {
+		var v VideoSummary
+		if err := rows.Scan(&v.ID, &v.Title, &v.Channel, &v.URL, &v.Category, &v.SummaryMD, pq.Array(&v.AgeStages), &v.PublishedAt, &v.CreatedAt); err != nil {
+			return nil, err
+		}
+		vs = append(vs, v)
+	}
+	if vs == nil {
+		vs = []VideoSummary{}
+	}
+	return vs, nil
+}
+
+func (d *DB) DeleteVisionRecord(childID, recordID string) error {
+	res, err := d.pool.Exec(`DELETE FROM vision_records WHERE id=$1 AND child_id=$2`, recordID, childID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("vision record not found")
 	}
 	return nil
 }

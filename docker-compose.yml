@@ -28,7 +28,7 @@ services:
       PORT: 8090
       CLAUDE_PROXY_URL: http://host.docker.internal:9999
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      BASE_URL: ${BASE_URL:-http://localhost:8090}
+      BASE_URL: ${BASE_URL:-https://growsmarter.cc}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       FACEBOOK_CLIENT_ID: ${FACEBOOK_CLIENT_ID:-}

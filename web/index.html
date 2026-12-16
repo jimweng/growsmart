@@ -6,6 +6,8 @@
   <title>GrowSmart — 兒童成長曲線</title>
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
 </head>
 <body>
   <!-- Login page (shown when not authenticated) -->
@@ -30,6 +32,9 @@
           使用 LINE 登入
         </a>
       </div>
+      <a href="/auth/guest" class="login-btn login-btn-guest" style="background:#f1f3f5;color:#495057;border:1px solid #dee2e6;">
+        👤 訪客體驗（資料可於登入後保留）
+      </a>
       <p class="login-note">登入即代表您同意我們的服務條款。您的孩子資料僅儲存在您的帳號中。</p>
     </div>
   </div>
@@ -81,7 +86,7 @@
       <!-- Navigation tabs -->
       <div class="nav-panel">
         <div class="panel-header">
-          <h3>功能選單</h3>
+          <h3>總覽與分析</h3>
         </div>
         <ul class="nav-list">
           <li class="nav-item active" data-tab="overview">
@@ -92,13 +97,53 @@
             <span class="nav-icon">📈</span>
             <span class="nav-text">成長曲線</span>
           </li>
+        </ul>
+      </div>
+
+      <div class="nav-panel">
+        <div class="panel-header">
+          <h3>健康記錄</h3>
+        </div>
+        <ul class="nav-list">
           <li class="nav-item" data-tab="logs">
             <span class="nav-icon">📝</span>
-            <span class="nav-text">記錄管理</span>
+            <span class="nav-text">身高體重記錄</span>
           </li>
+          <li class="nav-item" data-tab="vision">
+            <span class="nav-icon">👁️</span>
+            <span class="nav-text">近視追蹤</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="nav-panel">
+        <div class="panel-header">
+          <h3>顧問與報告</h3>
+        </div>
+        <ul class="nav-list">
           <li class="nav-item" data-tab="ai">
             <span class="nav-icon">🤖</span>
             <span class="nav-text">AI 成長顧問</span>
+          </li>
+          <li class="nav-item" data-tab="report">
+            <span class="nav-icon">📄</span>
+            <span class="nav-text">健康報告 PDF</span>
+          </li>
+          <li class="nav-item" data-tab="videos">
+            <span class="nav-icon">🎬</span>
+            <span class="nav-text">育兒影片摘要</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="nav-panel">
+        <div class="panel-header">
+          <h3>帳號</h3>
+        </div>
+        <ul class="nav-list">
+          <li class="nav-item" data-tab="settings">
+            <span class="nav-icon">🔗</span>
+            <span class="nav-text">帳號綁定</span>
           </li>
         </ul>
       </div>
@@ -270,6 +315,103 @@
               <button id="btn-next-page" class="btn-page" title="下一頁">▶</button>
             </div>
             <p id="no-measures" class="no-data">尚無測量記錄</p>
+          </div>
+        </div>
+
+        <!-- Tab Content: Vision Tracking -->
+        <div id="tab-content-vision" class="tab-content hidden">
+          <div class="measure-section">
+            <h3>新增驗光記錄</h3>
+            <div class="measure-form">
+              <label>驗光日期
+                <input id="v-date" type="date" />
+              </label>
+              <label>左眼球面度數 (SPH)
+                <input id="v-left-sph" type="number" step="0.25" placeholder="-1.50" />
+              </label>
+              <label>左眼散光 (CYL)
+                <input id="v-left-cyl" type="number" step="0.25" placeholder="-0.50" />
+              </label>
+              <label>右眼球面度數 (SPH)
+                <input id="v-right-sph" type="number" step="0.25" placeholder="-1.25" />
+              </label>
+              <label>右眼散光 (CYL)
+                <input id="v-right-cyl" type="number" step="0.25" placeholder="-0.50" />
+              </label>
+              <label>備註 <span class="optional">選填</span>
+                <input id="v-note" type="text" placeholder="配鏡 / 角膜塑型片..." />
+              </label>
+              <button id="btn-add-vision" class="btn-primary">新增</button>
+            </div>
+          </div>
+
+          <div id="vision-alert" class="growth-alert hidden"></div>
+
+          <div class="chart-container" style="height: 280px;">
+            <canvas id="vision-chart"></canvas>
+          </div>
+
+          <div class="history-section">
+            <h3>驗光記錄</h3>
+            <div class="table-container">
+              <table id="vision-table" class="measure-table">
+                <thead>
+                  <tr>
+                    <th>日期</th>
+                    <th>左眼 SPH</th>
+                    <th>左眼 CYL</th>
+                    <th>右眼 SPH</th>
+                    <th>右眼 CYL</th>
+                    <th>備註</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="vision-tbody"></tbody>
+              </table>
+            </div>
+            <p id="no-vision" class="no-data">尚無驗光記錄</p>
+          </div>
+        </div>
+
+        <!-- Tab Content: PDF Report -->
+        <div id="tab-content-report" class="tab-content hidden">
+          <div class="measure-section">
+            <h3>📄 健康報告 PDF</h3>
+            <p class="ai-hint">產生包含成長曲線、測量記錄、百分位摘要與近視追蹤的完整報告，方便看診時提供給醫師參考。</p>
+            <button id="btn-generate-report" class="btn-primary">產生並下載 PDF 報告</button>
+            <div id="report-status" class="ai-hint" style="margin-top: 8px;"></div>
+          </div>
+        </div>
+
+        <!-- Tab Content: Video Summaries -->
+        <div id="tab-content-videos" class="tab-content hidden">
+          <div class="measure-section">
+            <h3>🎬 育兒影片摘要</h3>
+            <p class="ai-hint">精選兒科醫師、視光師等專業影片重點摘要，僅供衛教參考，不能取代專業診斷。</p>
+            <div id="video-stage-filter" class="form-row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <button class="btn-secondary btn-sm video-stage-btn active" data-stage="all">全部</button>
+              <button class="btn-secondary btn-sm video-stage-btn" data-stage="嬰幼兒">嬰幼兒(0-2歲)</button>
+              <button class="btn-secondary btn-sm video-stage-btn" data-stage="幼兒園">幼兒園(2-6歲)</button>
+              <button class="btn-secondary btn-sm video-stage-btn" data-stage="國小">國小(6-12歲)</button>
+              <button class="btn-secondary btn-sm video-stage-btn" data-stage="青春期">青春期(12-18歲)</button>
+            </div>
+            <div class="form-row" style="gap:8px;align-items:center;margin-bottom:8px;">
+              <label style="font-size:13px;color:var(--text-muted);" for="video-topic-filter">主題</label>
+              <select id="video-topic-filter">
+                <option value="all">全部主題</option>
+              </select>
+            </div>
+            <div id="video-summaries-list"></div>
+            <p id="no-video-summaries" class="ai-hint hidden">目前尚無影片摘要。</p>
+          </div>
+        </div>
+
+        <!-- Tab Content: Account Settings -->
+        <div id="tab-content-settings" class="tab-content hidden">
+          <div class="measure-section">
+            <h3>🔗 帳號綁定</h3>
+            <p class="ai-hint">綁定多個登入方式到同一帳號，無論用哪個登入都能看到同樣的孩子資料。</p>
+            <div id="identities-list"></div>
           </div>
         </div>
 

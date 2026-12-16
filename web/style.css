@@ -255,6 +255,8 @@ body {
 
 .btn-sm { padding: 5px 10px; font-size: 12px; }
 
+.video-stage-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
 .btn-icon {
   width: 26px; height: 26px;
   border-radius: 6px;

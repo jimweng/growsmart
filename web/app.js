@@ -9,9 +9,14 @@ const state = {
   chart: null,
   curves: null,
   editingChildId: null, // null = create, else = edit
-  activeTab: 'overview',  // 'overview' | 'chart' | 'logs' | 'ai'
+  activeTab: 'overview',  // 'overview' | 'chart' | 'logs' | 'vision' | 'ai'
   currentPage: 1,       // For measurement table pagination
   ageRange: 'auto',     // 'auto' | '0-2' | '2-5' | '5-18' | 'all'
+  visionRecords: [],
+  visionChart: null,
+  videoSummaries: null, // lazy-loaded once; public curated content, not per-child
+  videoStageFilter: 'all', // 'all' | '嬰幼兒' | '幼兒園' | '國小' | '青春期'
+  videoTopicFilter: 'all', // 'all' | category string from script's $2 arg
 };
 
 /* ─── Helpers ────────────────────────────────────────────────────────────────── */
@@ -118,6 +123,12 @@ const api = {
   project: (d) => apiFetch('/api/project', { method: 'POST', body: JSON.stringify(d) }),
   getAIHistory: (cid) => apiFetch(`/api/children/${cid}/ai-history`),
   clearAIHistory: (cid) => apiFetch(`/api/children/${cid}/ai-history`, { method: 'DELETE' }),
+  getVisionRecords: (cid) => apiFetch(`/api/children/${cid}/vision`),
+  addVisionRecord: (cid, d) => apiFetch(`/api/children/${cid}/vision`, { method: 'POST', body: JSON.stringify(d) }),
+  deleteVisionRecord: (cid, vid) => apiFetch(`/api/children/${cid}/vision/${vid}`, { method: 'DELETE' }),
+  getVideoSummaries: () => apiFetch('/api/video-summaries'),
+  getIdentities: () => apiFetch('/api/identities'),
+  deleteIdentity: (provider) => apiFetch(`/api/identities/${provider}`, { method: 'DELETE' }),
 };
 
 /* ─── DOM refs ────────────────────────────────────────────────────────────────── */
@@ -142,6 +153,15 @@ const el = {
   measureTbody: $('measure-tbody'),
   noMeasures: $('no-measures'),
   measureTable: $('measure-table'),
+  visionDate: $('v-date'),
+  visionLeftSph: $('v-left-sph'),
+  visionLeftCyl: $('v-left-cyl'),
+  visionRightSph: $('v-right-sph'),
+  visionRightCyl: $('v-right-cyl'),
+  visionNote: $('v-note'),
+  visionTbody: $('vision-tbody'),
+  visionTable: $('vision-table'),
+  noVision: $('no-vision'),
 };
 
 /* ─── Event wiring ─────────────────────────────────────────────────────────────── */
@@ -150,6 +170,8 @@ $('btn-add-child-main').addEventListener('click', () => openChildForm());
 $('cf-cancel').addEventListener('click', closeChildForm);
 $('cf-save').addEventListener('click', saveChild);
 $('btn-add-measure').addEventListener('click', addMeasurement);
+$('btn-add-vision').addEventListener('click', addVisionRecord);
+$('btn-generate-report').addEventListener('click', generatePDFReport);
 
 // Dropdown More Actions Menu
 const moreActionsBtn = $('btn-more-actions');
@@ -333,12 +355,14 @@ async function selectChild(id) {
   const child = state.children.find(c => c.id === id);
   if (!child) return;
 
-  const [measurements, historyMsgs] = await Promise.all([
+  const [measurements, historyMsgs, visionRecords] = await Promise.all([
     api.getMeasurements(id),
     api.getAIHistory(id).catch(() => []),
+    api.getVisionRecords(id).catch(() => []),
   ]);
   await fetchPercentilesForMeasurements(child, measurements);
   state.measurements = measurements;
+  state.visionRecords = visionRecords;
 
   // Populate client cache from DB (source of truth), preserve timestamps
   chatHistories[id] = historyMsgs.map(m => ({ role: m.role, content: m.content, createdAt: m.createdAt }));
@@ -379,6 +403,9 @@ async function renderDashboard(child) {
   await renderStats(child);
   if (state.activeTab === 'chart') {
     await renderChart();
+  }
+  if (state.activeTab === 'vision') {
+    renderVisionTab();
   }
   renderMeasurementTable(child);
 }
@@ -934,6 +961,810 @@ async function deleteMeasurement(mid) {
     renderMeasurementTable(child);
   } catch (e) {
     alert('刪除失敗：' + e.message);
+  }
+}
+
+/* ─── Vision tracking ──────────────────────────────────────────────────────── */
+async function addVisionRecord() {
+  const child = state.children.find(c => c.id === state.selectedId);
+  if (!child) return;
+
+  const date = el.visionDate.value;
+  if (!date) { alert('請選擇驗光日期'); return; }
+
+  const parseOrNull = (v) => v === '' ? null : parseFloat(v);
+  const body = {
+    date,
+    leftSph: parseOrNull(el.visionLeftSph.value),
+    leftCyl: parseOrNull(el.visionLeftCyl.value),
+    rightSph: parseOrNull(el.visionRightSph.value),
+    rightCyl: parseOrNull(el.visionRightCyl.value),
+    note: el.visionNote.value.trim(),
+  };
+
+  if (body.leftSph === null && body.rightSph === null) {
+    alert('請至少填寫一眼的球面度數');
+    return;
+  }
+
+  try {
+    const v = await api.addVisionRecord(state.selectedId, body);
+    const idx = state.visionRecords.findIndex(x => x.id === v.id);
+    if (idx !== -1) state.visionRecords[idx] = v;
+    else state.visionRecords.push(v);
+
+    el.visionDate.value = '';
+    el.visionLeftSph.value = '';
+    el.visionLeftCyl.value = '';
+    el.visionRightSph.value = '';
+    el.visionRightCyl.value = '';
+    el.visionNote.value = '';
+
+    renderVisionTab();
+  } catch (e) {
+    alert('新增失敗：' + e.message);
+  }
+}
+
+async function deleteVisionRecord(vid) {
+  if (!confirm('確定刪除此驗光記錄？')) return;
+  try {
+    await api.deleteVisionRecord(state.selectedId, vid);
+    state.visionRecords = state.visionRecords.filter(v => v.id !== vid);
+    renderVisionTab();
+  } catch (e) {
+    alert('刪除失敗：' + e.message);
+  }
+}
+
+function renderVisionTab() {
+  const child = state.children.find(c => c.id === state.selectedId);
+  if (!child) return;
+  renderVisionTable();
+  renderVisionChart(child);
+  renderVisionAlert();
+}
+
+function renderVisionTable() {
+  const vs = [...state.visionRecords].sort((a, b) => b.date < a.date ? -1 : 1);
+
+  if (vs.length === 0) {
+    el.visionTable.classList.add('hidden');
+    el.noVision.classList.remove('hidden');
+    return;
+  }
+  el.visionTable.classList.remove('hidden');
+  el.noVision.classList.add('hidden');
+
+  el.visionTbody.innerHTML = vs.map(v => `<tr>
+    <td>${v.date}</td>
+    <td>${v.leftSph ?? '—'}</td>
+    <td>${v.leftCyl ?? '—'}</td>
+    <td>${v.rightSph ?? '—'}</td>
+    <td>${v.rightCyl ?? '—'}</td>
+    <td>${v.note || '—'}</td>
+    <td><button class="btn-del" data-vid="${v.id}" title="刪除">×</button></td>
+  </tr>`).join('');
+
+  el.visionTbody.querySelectorAll('.btn-del').forEach(btn => {
+    btn.addEventListener('click', () => deleteVisionRecord(btn.dataset.vid));
+  });
+}
+
+function renderVisionChart(child) {
+  const canvas = $('vision-chart');
+  if (!canvas) return;
+  const vs = [...state.visionRecords].sort((a, b) => a.date < b.date ? -1 : 1);
+
+  if (state.visionChart) {
+    state.visionChart.destroy();
+    state.visionChart = null;
+  }
+  if (vs.length === 0) return;
+
+  const labels = vs.map(v => v.date);
+  const leftData = vs.map(v => v.leftSph);
+  const rightData = vs.map(v => v.rightSph);
+
+  state.visionChart = new Chart(canvas.getContext('2d'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        { label: '左眼 SPH', data: leftData, borderColor: '#3b82f6', backgroundColor: '#3b82f6', tension: 0.2, spanGaps: true },
+        { label: '右眼 SPH', data: rightData, borderColor: '#ec4899', backgroundColor: '#ec4899', tension: 0.2, spanGaps: true },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { title: { display: true, text: '驗光日期' } },
+        y: { title: { display: true, text: '度數 (D)' } },
+      },
+      plugins: { legend: { position: 'top' } },
+    },
+  });
+}
+
+function renderVisionAlert() {
+  const alertEl = $('vision-alert');
+  if (!alertEl) return;
+  const vs = [...state.visionRecords].sort((a, b) => a.date < b.date ? -1 : 1).filter(v => v.leftSph !== null || v.rightSph !== null);
+
+  if (vs.length < 2) {
+    alertEl.classList.add('hidden');
+    return;
+  }
+
+  const first = vs[0];
+  const last = vs[vs.length - 1];
+  const daysDiff = (new Date(last.date) - new Date(first.date)) / (1000 * 60 * 60 * 24);
+  const yearsDiff = daysDiff / 365;
+  if (yearsDiff < 0.4) {
+    alertEl.classList.add('hidden');
+    return;
+  }
+
+  const worstChange = (a, b) => {
+    if (a === null || b === null) return null;
+    return Math.abs(b - a);
+  };
+  const leftChange = worstChange(first.leftSph, last.leftSph);
+  const rightChange = worstChange(first.rightSph, last.rightSph);
+  const maxChange = Math.max(leftChange || 0, rightChange || 0);
+  const annualRate = maxChange / yearsDiff;
+
+  if (annualRate >= 0.75) {
+    alertEl.classList.remove('hidden');
+    alertEl.innerHTML = `<strong>⚠️ 近視進展偏快</strong><br>過去 ${yearsDiff.toFixed(1)} 年度數變化約 ${annualRate.toFixed(2)} D/年，建議諮詢眼科評估角膜塑型片或其他近視控制方案。`;
+  } else {
+    alertEl.classList.add('hidden');
+  }
+}
+
+/* ─── Video Summaries (curated content, fetched once) ───────────────────────── */
+function escapeHTML(s) {
+  return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function renderSummaryMarkdown(md) {
+  return md.split('\n').map(line => {
+    line = line.trim();
+    if (!line) return '';
+    if (line.startsWith('## ')) return `<h4 style="margin:12px 0 4px;">${escapeHTML(line.slice(3))}</h4>`;
+    if (line.startsWith('# ')) return `<h4 style="margin:12px 0 4px;">${escapeHTML(line.slice(2))}</h4>`;
+    if (line.startsWith('- ') || line.startsWith('* ')) return `<li>${escapeHTML(line.slice(2))}</li>`;
+    return `<p style="margin:4px 0;">${escapeHTML(line)}</p>`;
+  }).join('').replace(/(<li>.*?<\/li>)+/gs, m => `<ul style="margin:4px 0 4px 18px;">${m}</ul>`);
+}
+
+async function renderVideoSummaries() {
+  const listEl = $('video-summaries-list');
+  const noEl = $('no-video-summaries');
+  if (!state.videoSummaries) {
+    try {
+      state.videoSummaries = await api.getVideoSummaries();
+    } catch (e) {
+      listEl.innerHTML = `<p class="ai-hint">載入失敗：${e.message}</p>`;
+      return;
+    }
+  }
+  const all = state.videoSummaries || [];
+  populateVideoTopicOptions(all);
+
+  const stageFilter = state.videoStageFilter;
+  const topicFilter = state.videoTopicFilter;
+  const vs = all.filter(v =>
+    (stageFilter === 'all' || (v.ageStages || []).includes(stageFilter)) &&
+    (topicFilter === 'all' || v.category === topicFilter)
+  );
+
+  if (vs.length === 0) {
+    listEl.innerHTML = '';
+    noEl.classList.remove('hidden');
+    noEl.textContent = all.length === 0 ? '目前尚無影片摘要。' : '符合篩選條件的影片摘要目前還沒有。';
+    return;
+  }
+  noEl.classList.add('hidden');
+  listEl.innerHTML = vs.map(v => `
+    <div class="measure-section" style="margin-top:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;">
+        <h4 style="margin:0;">${escapeHTML(v.title)}</h4>
+        ${v.category ? `<span class="badge">${escapeHTML(v.category)}</span>` : ''}
+      </div>
+      <p class="ai-hint" style="margin:4px 0;">${escapeHTML(v.channel || '')}${v.publishedAt ? ' · ' + v.publishedAt : ''}</p>
+      ${(v.ageStages || []).length > 0 ? `<p style="margin:4px 0;font-size:12px;color:var(--accent);">適用：${v.ageStages.map(escapeHTML).join('、')}</p>` : ''}
+      <div>${renderSummaryMarkdown(v.summaryMd)}</div>
+      <a href="${escapeHTML(v.url)}" target="_blank" rel="noopener noreferrer" style="font-size:13px;">▶ 觀看原始影片</a>
+    </div>
+  `).join('');
+}
+
+const PROVIDER_LABELS = { google: 'Google', facebook: 'Facebook', line: 'LINE', guest: '訪客' };
+
+async function renderIdentities() {
+  const listEl = $('identities-list');
+  let bound;
+  try {
+    bound = await api.getIdentities();
+  } catch (e) {
+    listEl.innerHTML = `<p class="ai-hint">載入失敗：${e.message}</p>`;
+    return;
+  }
+  const boundProviders = new Set(bound.map(i => i.provider));
+  const allProviders = ['google', 'facebook', 'line'];
+  const canUnbind = bound.length > 1;
+  listEl.innerHTML = allProviders.map(p => {
+    const isBound = boundProviders.has(p);
+    const label = PROVIDER_LABELS[p] || p;
+    let action;
+    if (!isBound) {
+      action = `<a href="/auth/${p}" class="btn-secondary btn-sm">綁定</a>`;
+    } else if (canUnbind) {
+      action = `<button class="btn-secondary btn-sm identity-unbind-btn" data-provider="${p}">解除綁定</button>`;
+    } else {
+      action = '<span class="badge">已綁定</span>';
+    }
+    return `
+      <div class="form-row" style="justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);">
+        <span>${label}</span>
+        ${action}
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('.identity-unbind-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const provider = btn.dataset.provider;
+      if (!confirm(`確定要解除綁定 ${PROVIDER_LABELS[provider] || provider} 嗎？`)) return;
+      try {
+        await api.deleteIdentity(provider);
+        renderIdentities();
+      } catch (e) {
+        alert('解除綁定失敗：' + e.message);
+      }
+    });
+  });
+}
+
+function initVideoStageFilter() {
+  document.querySelectorAll('.video-stage-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.video-stage-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.videoStageFilter = btn.dataset.stage;
+      renderVideoSummaries();
+    });
+  });
+  $('video-topic-filter').addEventListener('change', (e) => {
+    state.videoTopicFilter = e.target.value;
+    renderVideoSummaries();
+  });
+}
+
+// Builds the topic <option> list from whatever categories actually exist in the data
+// (categories are free text typed into scripts/analyze-video.sh, not a fixed enum).
+function populateVideoTopicOptions(summaries) {
+  const select = $('video-topic-filter');
+  const topics = [...new Set(summaries.map(v => v.category).filter(Boolean))].sort();
+  const currentValue = select.value;
+  const optionsHTML = ['<option value="all">全部主題</option>']
+    .concat(topics.map(t => `<option value="${escapeHTML(t)}">${escapeHTML(t)}</option>`));
+  const newHTML = optionsHTML.join('');
+  if (select.dataset.lastHTML === newHTML) return; // avoid resetting selection on every re-render
+  select.innerHTML = newHTML;
+  select.dataset.lastHTML = newHTML;
+  select.value = topics.includes(currentValue) || currentValue === 'all' ? currentValue : 'all';
+}
+
+/* ─── PDF Report ───────────────────────────────────────────────────────────── */
+async function captureChartImage(type) {
+  const savedType = state.type;
+  const savedRange = state.ageRange;
+  const savedCurves = state.curves;
+
+  // chart canvas lives inside the (currently hidden) "chart" tab — a display:none
+  // ancestor makes the canvas report 0 width, so Chart.js renders garbage.
+  // Temporarily force the tab visible but pushed off-screen for the capture.
+  const chartTabEl = $('tab-content-chart');
+  const wasHidden = chartTabEl.classList.contains('hidden');
+  if (wasHidden) {
+    chartTabEl.classList.remove('hidden');
+    chartTabEl.style.position = 'fixed';
+    chartTabEl.style.left = '-9999px';
+    chartTabEl.style.top = '0';
+  }
+
+  // Save original styles/attributes of the canvas & its wrapper to prevent screen distortion
+  const canvas = $('growth-chart');
+  const container = canvas.parentElement;
+  
+  const origContainerWidth = container.style.width;
+  const origContainerHeight = container.style.height;
+  const origCanvasWidthStyle = canvas.style.width;
+  const origCanvasHeightStyle = canvas.style.height;
+  const origCanvasWidth = canvas.width;
+  const origCanvasHeight = canvas.height;
+
+  // Temporarily force a specific dimension that matches the PDF layout page 1 size exactly
+  container.style.width = '680px';
+  container.style.height = '310px';
+  canvas.style.width = '680px';
+  canvas.style.height = '310px';
+  canvas.width = 680;
+  canvas.height = 310;
+
+  state.type = type;
+  state.ageRange = 'all';
+  state.curves = null;
+  await renderChart();
+  await new Promise(r => setTimeout(r, 200)); // allow chart animation/render to settle
+  const img = canvas.toDataURL('image/png', 1.0);
+
+  // Restore original dimensions
+  container.style.width = origContainerWidth;
+  container.style.height = origContainerHeight;
+  canvas.style.width = origCanvasWidthStyle;
+  canvas.style.height = origCanvasHeightStyle;
+  canvas.width = origCanvasWidth;
+  canvas.height = origCanvasHeight;
+
+  if (wasHidden) {
+    chartTabEl.classList.add('hidden');
+    chartTabEl.style.position = '';
+    chartTabEl.style.left = '';
+    chartTabEl.style.top = '';
+  }
+
+  state.type = savedType;
+  state.ageRange = savedRange;
+  state.curves = savedCurves;
+  return img;
+}
+
+async function generatePDFReport() {
+  const child = state.children.find(c => c.id === state.selectedId);
+  if (!child) return;
+  const statusEl = $('report-status');
+  const btn = $('btn-generate-report');
+  btn.disabled = true;
+  statusEl.textContent = '產生報告中，請稍候…';
+
+  try {
+    const heightImg = await captureChartImage('height');
+    const weightImg = await captureChartImage('weight');
+    await renderChart(); // restore the chart tab to its original state
+
+    const months = ageInMonths(child.birthDate);
+    const ms = [...state.measurements].sort((a, b) => a.date < b.date ? -1 : 1);
+    const mph = calcMPH(child);
+    const today = new Date().toISOString().split('T')[0];
+
+    // Compute percentile for latest measurement (to check low height/weight pct)
+    const latest = ms[ms.length - 1];
+    let hPct = null, wPct = null;
+    if (latest) {
+      hPct = latest.heightPercentile;
+      wPct = latest.weightPercentile;
+    }
+
+    // Lifestyle recommendations calculations (matching renderLifestyleCards)
+    let sleepHrs = '', bedtime = '';
+    if (months < 12)       { sleepHrs = '12–16 小時'; bedtime = '晚上 8 點前'; }
+    else if (months < 24)  { sleepHrs = '11–14 小時'; bedtime = '晚上 8–9 點'; }
+    else if (months < 72)  { sleepHrs = '10–13 小時'; bedtime = '晚上 9 點前'; }
+    else if (months < 144) { sleepHrs = '9–11 小時';  bedtime = '晚上 9–10 點'; }
+    else                   { sleepHrs = '8–10 小時';  bedtime = '晚上 10 點前'; }
+
+    let exercise = '';
+    if (months < 36)       exercise = '每天 3 小時活動性遊戲（爬行、走路、跑跳）';
+    else if (months < 72)  exercise = '每天至少 1 小時中高強度活動：跳繩、跑步、游泳';
+    else if (months < 144) exercise = '每天 60 分鐘高衝擊運動：跳繩、籃球、彈跳床（促進骨骼縱向生長）';
+    else                   exercise = '每週 3–5 次有氧＋跳躍運動（如跳繩、排球），避免過度重訓';
+
+    let nutritionNote = '';
+    if (months < 36)       nutritionNote = '母乳或配方奶為主，開始添加副食品';
+    else if (months < 96)  nutritionNote = '每日 2 杯牛奶（約 500 mL），豆腐、深色蔬菜補充';
+    else                   nutritionNote = '每日 3 杯牛奶，避免高糖飲料（抑制生長激素分泌 2 小時）';
+
+    // DRI Calcs if weight is available
+    let driHtml = '';
+    const latestWeight = latest ? latest.weight : null;
+    if (latestWeight && latestWeight > 0) {
+      const proteinRate = (hPct !== null && hPct < 25) ? 1.5 : 1.2;
+      const protein = (latestWeight * proteinRate).toFixed(1);
+
+      let calPerKg;
+      if (months < 6)        calPerKg = 108;
+      else if (months < 12)  calPerKg = 98;
+      else if (months < 36)  calPerKg = 102;
+      else if (months < 96)  calPerKg = 90;
+      else if (months < 156) calPerKg = child.gender === 'male' ? 75 : 70;
+      else                   calPerKg = child.gender === 'male' ? 63 : 58;
+      const calories = Math.round(latestWeight * calPerKg);
+
+      let calcium;
+      if (months < 7)        calcium = 200;
+      else if (months < 12)  calcium = 260;
+      else if (months < 48)  calcium = 700;
+      else if (months < 108) calcium = 1000;
+      else                   calcium = 1300;
+
+      let zinc;
+      if (months < 7)        zinc = 2;
+      else if (months < 12)  zinc = 3;
+      else if (months < 48)  zinc = 3;
+      else if (months < 108) zinc = 5;
+      else if (months < 168) zinc = 8;
+      else                   zinc = child.gender === 'male' ? 11 : 9;
+
+      const water = Math.round(latestWeight * 35);
+
+      driHtml = `
+        <div style="display:grid;grid-template-columns:repeat(5, 1fr);gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid #e2e8f0;text-align:center;">
+          <div style="background:#f8fafc;padding:6px 4px;border-radius:6px;border:1px solid #e2e8f0;">
+            <div style="font-size:9px;color:#64748b;margin-bottom:2px;">蛋白質</div>
+            <div style="font-size:12px;font-weight:700;color:#0f172a;">${protein}<span style="font-size:9px;font-weight:400;color:#64748b;margin-left:1px;">g</span></div>
+          </div>
+          <div style="background:#f8fafc;padding:6px 4px;border-radius:6px;border:1px solid #e2e8f0;">
+            <div style="font-size:9px;color:#64748b;margin-bottom:2px;">熱量</div>
+            <div style="font-size:12px;font-weight:700;color:#0f172a;">${calories}<span style="font-size:9px;font-weight:400;color:#64748b;margin-left:1px;">kcal</span></div>
+          </div>
+          <div style="background:#f8fafc;padding:6px 4px;border-radius:6px;border:1px solid #e2e8f0;">
+            <div style="font-size:9px;color:#64748b;margin-bottom:2px;">鈣質</div>
+            <div style="font-size:12px;font-weight:700;color:#0f172a;">${calcium}<span style="font-size:9px;font-weight:400;color:#64748b;margin-left:1px;">mg</span></div>
+          </div>
+          <div style="background:#f8fafc;padding:6px 4px;border-radius:6px;border:1px solid #e2e8f0;">
+            <div style="font-size:9px;color:#64748b;margin-bottom:2px;">鋅</div>
+            <div style="font-size:12px;font-weight:700;color:#0f172a;">${zinc}<span style="font-size:9px;font-weight:400;color:#64748b;margin-left:1px;">mg</span></div>
+          </div>
+          <div style="background:#f8fafc;padding:6px 4px;border-radius:6px;border:1px solid #e2e8f0;">
+            <div style="font-size:9px;color:#64748b;margin-bottom:2px;">水分</div>
+            <div style="font-size:12px;font-weight:700;color:#0f172a;">${water}<span style="font-size:9px;font-weight:400;color:#64748b;margin-left:1px;">mL</span></div>
+          </div>
+        </div>
+      `;
+    }
+
+    // Specialized guidance card matching the dashboard
+    let adviceCardHtml = '';
+    let adviceCardHeight = 0;
+    
+    if (hPct !== null && hPct < 3) {
+      adviceCardHtml = `
+        <div style="background:#eff6ff;border:1px solid #93c5fd;border-radius:8px;padding:12px;margin-top:15px;box-sizing:border-box;">
+          <div style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;color:#1e40af;margin-bottom:6px;">
+            <span>🏥</span> 就醫評估建議清單 <span style="font-size:10px;background:#dbeafe;color:#1e40af;padding:1px 6px;border-radius:20px;margin-left:6px;font-weight:400;">身高低於 P3</span>
+          </div>
+          <ul style="margin:0;padding-left:16px;font-size:11px;line-height:1.5;color:#1e3a8a;">
+            <li>建議就診：<strong>小兒遺傳內分泌科</strong> 或 <strong>兒童生長發育專科門診</strong></li>
+            <li>就醫時機：4 歲以上每年身高增加不足 4 cm，或百分位持續低於 P3</li>
+            <li>醫師可能進行：拍左手 X 光，評估骨骼年齡；或抽血檢測生長激素、甲狀腺素、IGF-1</li>
+            <li>請攜帶：近兩年身高體重記錄（提供本 PDF 報告即可）</li>
+          </ul>
+        </div>
+      `;
+      adviceCardHeight = 115;
+    } else if (hPct !== null && hPct <= 15) {
+      adviceCardHtml = `
+        <div style="background:#fffbeb;border:1px solid #fbbf24;border-radius:8px;padding:12px;margin-top:15px;box-sizing:border-box;">
+          <div style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;color:#b45309;margin-bottom:6px;">
+            <span>🥗</span> 追趕生長營養建議 <span style="font-size:10px;background:#fef3c7;color:#92400e;padding:1px 6px;border-radius:20px;margin-left:6px;font-weight:400;">身高 P15 以下啟用</span>
+          </div>
+          <ul style="margin:0;padding-left:16px;font-size:11px;line-height:1.5;color:#78350f;">
+            <li>優質蛋白：每公斤體重 1.5 g/天（雞蛋、鮮奶、魚肉、豆腐）</li>
+            <li>鈣質 1000–1300 mg/天：每日 2–3 杯牛奶，搭配深色蔬菜</li>
+            <li>鋅補充：主要來源有牡蠣、牛肉、南瓜子，促進食慾與細胞生長</li>
+            <li>維生素 D3：400–1000 IU/天，強化鈣質吸收與骨骼延伸</li>
+            <li style="list-style-type:none;margin-left:-16px;margin-top:4px;">🚫 避免含糖飲料（抑制生長激素 2 小時）、油炸加工食品</li>
+          </ul>
+        </div>
+      `;
+      adviceCardHeight = 135;
+    } else if (hPct !== null || wPct !== null) {
+      const pctDetails = [];
+      if (hPct !== null) pctDetails.push(`身高 P${Math.round(hPct)}`);
+      if (wPct !== null) pctDetails.push(`體重 P${Math.round(wPct)}`);
+      
+      adviceCardHtml = `
+        <div style="background:#f0fdf4;border:1px solid #a7f3d0;border-radius:8px;padding:12px;margin-top:15px;box-sizing:border-box;">
+          <div style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:13px;color:#065f46;margin-bottom:6px;">
+            <span>✨</span> 成長狀態評估：健康良好 <span style="font-size:10px;background:#d1fae5;color:#065f46;padding:1px 6px;border-radius:20px;margin-left:6px;font-weight:400;">數據正常</span>
+          </div>
+          <p style="margin:0 0 6px;font-size:11.5px;color:#166534;line-height:1.4;">
+            目前 ${child.name} 的成長數據非常理想（${pctDetails.join('、')}），落於正常的成長曲線區間內，建議維持良好作息與運動習慣。
+          </p>
+          <div style="font-size:11px;color:#1b5e20;">
+            <strong>💡 日常維持建議：</strong>
+            <ul style="margin:2px 0 0;padding-left:16px;line-height:1.4;color:#166534;">
+              <li>維持每日均衡飲食（適量攝取優質蛋白質、鈣質與深色蔬菜）。</li>
+              <li>每天進行至少 60 分鐘中高強度活動（如跳繩、打籃球、戶外跑跳）。</li>
+              <li>保持規律作息，每天晚上 10 點前就寢，確保深層睡眠。</li>
+            </ul>
+          </div>
+        </div>
+      `;
+      adviceCardHeight = 155;
+    }
+
+    const adviceHeader = `
+      <h2 style="font-size:15px;margin:25px 0 8px;border-bottom:2px solid #f0f4f8;padding-bottom:4px;color:#1e3a8a;">日常照護與成長建議</h2>
+      <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:12px;margin-bottom:10px;font-size:11px;">
+        <div style="border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;">
+          <div style="font-weight:700;margin-bottom:4px;color:#0f172a;display:flex;align-items:center;gap:4px;"><span>😴</span>睡眠指引</div>
+          <div style="color:#475569;line-height:1.4;">
+            每日睡眠時間：<strong>${sleepHrs}</strong><br/>
+            建議就寢時間：<strong>${bedtime}</strong><br/>
+            生長激素 22:00–02:00 分泌最旺，建議於此黃金期保持深層睡眠。
+          </div>
+        </div>
+        <div style="border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;">
+          <div style="font-weight:700;margin-bottom:4px;color:#0f172a;display:flex;align-items:center;gap:4px;"><span>🏃</span>運動指引</div>
+          <div style="color:#475569;line-height:1.4;">
+            ${exercise}
+          </div>
+        </div>
+        <div style="border:1px solid #e2e8f0;border-radius:8px;padding:10px;background:#f8fafc;">
+          <div style="font-weight:700;margin-bottom:4px;color:#0f172a;display:flex;align-items:center;gap:4px;"><span>🥗</span>營養指引</div>
+          <div style="color:#475569;line-height:1.4;">
+            ${nutritionNote}
+          </div>
+        </div>
+      </div>
+      ${driHtml}
+      ${adviceCardHtml}
+    `;
+    const adviceHeight = 160 + (driHtml ? 50 : 0) + adviceCardHeight;
+
+    const pages = [];
+
+    // Helper to setup page styles
+    function setupPageStyle(el) {
+      el.className = 'pdf-page';
+      el.style.width = '760px';
+      el.style.height = '1075px';
+      el.style.padding = '45px 40px';
+      el.style.boxSizing = 'border-box';
+      el.style.background = '#ffffff';
+      el.style.display = 'flex';
+      el.style.flexDirection = 'column';
+      el.style.justifyContent = 'space-between';
+      el.style.position = 'relative';
+      el.style.color = '#1e293b';
+      el.style.fontFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif";
+    }
+
+    // Page 1: Title, Basic Info, and Growth Charts
+    const page1 = document.createElement('div');
+    setupPageStyle(page1);
+    page1.innerHTML = `
+      <div style="flex: 1; display: flex; flex-direction: column;">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;">
+          <span style="font-size:28px;">🌱</span>
+          <span style="font-size:22px;font-weight:700;">GrowSmart 兒童健康報告</span>
+        </div>
+        <p style="color:#64748b;font-size:12px;margin-bottom:20px;">報告產生日期：${today}</p>
+
+        <h2 style="font-size:15px;margin:0 0 8px;border-bottom:2px solid #f0f4f8;padding-bottom:4px;color:#1e3a8a;">基本資料</h2>
+        <div style="font-size:13px;line-height:1.6;margin-bottom:20px;display:grid;grid-template-columns:1fr 1fr;gap:8px;background:#f8fafc;padding:12px;border-radius:8px;">
+          <div><strong>姓名：</strong>${child.name}</div>
+          <div><strong>性別：</strong>${child.gender === 'male' ? '男' : '女'}</div>
+          <div><strong>出生日期：</strong>${child.birthDate}</div>
+          <div><strong>目前年齡：</strong>${formatAge(months)}</div>
+          ${mph ? `<div style="grid-column: span 2;"><strong>遺傳靶身高（MPH）：</strong>${mph.low.toFixed(1)}–${mph.high.toFixed(1)} cm（中心值 ${mph.mid.toFixed(1)} cm）</div>` : ''}
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr;gap:20px;">
+          <div>
+            <h2 style="font-size:14px;margin:0 0 6px;color:#1e3a8a;">身高成長曲線</h2>
+            <img src="${heightImg}" style="width:100%;height:310px;object-fit:contain;border:1px solid #e2e8f0;border-radius:8px;" />
+          </div>
+          <div>
+            <h2 style="font-size:14px;margin:0 0 6px;color:#1e3a8a;">體重成長曲線</h2>
+            <img src="${weightImg}" style="width:100%;height:310px;object-fit:contain;border:1px solid #e2e8f0;border-radius:8px;" />
+          </div>
+        </div>
+      </div>
+    `;
+    pages.push(page1);
+
+    // Setup for subsequent pages (tables)
+    let currentPage = null;
+    let pageContent = '';
+    let heightUsed = 0;
+    const pageBudget = 900; // content height budget in pixels
+
+    function startNewPage() {
+      if (currentPage) {
+        pageContent += `</div>`; // close the content wrapper
+        currentPage.innerHTML = pageContent;
+        pages.push(currentPage);
+      }
+      currentPage = document.createElement('div');
+      setupPageStyle(currentPage);
+      pageContent = `<div style="flex: 1; display: flex; flex-direction: column;">`;
+      heightUsed = 0;
+    }
+
+    // Add Measurement records if any
+    if (ms.length > 0) {
+      startNewPage();
+      
+      const measureHeader = `
+        <h2 style="font-size:15px;margin:0 0 8px;border-bottom:2px solid #f0f4f8;padding-bottom:4px;color:#1e3a8a;">測量記錄</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:20px;">
+          <thead><tr style="background:#f0f4f8;">
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">日期</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">年齡</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">身高(cm)</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">體重(kg)</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">身高百分位</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">體重百分位</th>
+          </tr></thead>
+          <tbody>
+      `;
+      pageContent += measureHeader;
+      heightUsed += 70;
+
+      let tableOpen = true;
+
+      for (let i = 0; i < ms.length; i++) {
+        const m = ms[i];
+        const ageM = ageAtDate(child.birthDate, m.date);
+        const rowHtml = `
+          <tr>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${m.date}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${formatAge(ageM)}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${m.height ?? '—'}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${m.weight ?? '—'}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${m.heightPercentile !== null && m.heightPercentile !== undefined ? 'P' + Math.round(m.heightPercentile) : '—'}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${m.weightPercentile !== null && m.weightPercentile !== undefined ? 'P' + Math.round(m.weightPercentile) : '—'}</td>
+          </tr>
+        `;
+
+        // Check if adding this row exceeds budget
+        // We budget 32px per row, and check if we have enough room.
+        if (heightUsed + 32 > pageBudget - 80) {
+          pageContent += `</tbody></table>`;
+          tableOpen = false;
+          startNewPage();
+          pageContent += measureHeader;
+          heightUsed += 70;
+          tableOpen = true;
+        }
+
+        pageContent += rowHtml;
+        heightUsed += 32;
+      }
+
+      if (tableOpen) {
+        pageContent += `</tbody></table>`;
+      }
+    }
+
+    // Add Vision records if any
+    const visionVs = [...state.visionRecords].sort((a, b) => a.date < b.date ? -1 : 1);
+    if (visionVs.length > 0) {
+      // If we don't have a page or the height used plus vision header and at least 1 row exceeds budget
+      if (!currentPage || (heightUsed + 102 > pageBudget - 80)) {
+        startNewPage();
+      }
+
+      const visionHeader = `
+        <h2 style="font-size:15px;margin:20px 0 8px;border-bottom:2px solid #f0f4f8;padding-bottom:4px;color:#1e3a8a;">近視追蹤記錄</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:20px;">
+          <thead><tr style="background:#f0f4f8;">
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">日期</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">左眼 SPH</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">左眼 CYL</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">右眼 SPH</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">右眼 CYL</th>
+            <th style="padding:6px 8px;text-align:left;color:#475569;border-bottom:2px solid #cbd5e1;">備註</th>
+          </tr></thead>
+          <tbody>
+      `;
+      pageContent += visionHeader;
+      heightUsed += 70;
+
+      let visionTableOpen = true;
+
+      for (let i = 0; i < visionVs.length; i++) {
+        const v = visionVs[i];
+        const rowHtml = `
+          <tr>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${v.date}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${v.leftSph ?? '—'}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${v.leftCyl ?? '—'}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${v.rightSph ?? '—'}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${v.rightCyl ?? '—'}</td>
+            <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">${v.note || '—'}</td>
+          </tr>
+        `;
+
+        if (heightUsed + 32 > pageBudget - 80) {
+          pageContent += `</tbody></table>`;
+          visionTableOpen = false;
+          startNewPage();
+          pageContent += visionHeader;
+          heightUsed += 70;
+          visionTableOpen = true;
+        }
+
+        pageContent += rowHtml;
+        heightUsed += 32;
+      }
+
+      if (visionTableOpen) {
+        pageContent += `</tbody></table>`;
+      }
+    }
+
+    // Add Daily Care and Growth Advice section
+    if (currentPage && (heightUsed + adviceHeight > pageBudget - 80)) {
+      startNewPage();
+    } else if (!currentPage) {
+      startNewPage();
+    }
+    pageContent += adviceHeader;
+    heightUsed += adviceHeight;
+
+    // Add medical disclaimer to the last page
+    const disclaimerHtml = `
+      <div style="color:#94a3b8;font-size:10px;line-height:1.5;border-top:1px solid #e2e8f0;padding-top:10px;margin-top:20px;flex-shrink:0;">
+        本報告所有數據計算、生長百分位評估與成人身高預測，均屬一般性衛教與科普性質參考，不能取代專業醫療診斷，請以醫師臨床評估為準。
+      </div>
+    `;
+
+    // Ensure we have a page
+    if (!currentPage) {
+      startNewPage();
+    }
+    
+    // Close the flex content wrapper of the last page and append the disclaimer
+    pageContent += `</div>`; // Close content div
+    pageContent += disclaimerHtml;
+    currentPage.innerHTML = pageContent;
+    pages.push(currentPage);
+
+    // Render all pages to the PDF using html2canvas & jsPDF
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF('p', 'mm', 'a4');
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
+
+    // Create a temporary off-screen container for rendering
+    const renderContainer = document.createElement('div');
+    renderContainer.style.position = 'fixed';
+    renderContainer.style.left = '-9999px';
+    renderContainer.style.top = '0';
+    renderContainer.style.width = '760px';
+    document.body.appendChild(renderContainer);
+
+    for (let i = 0; i < pages.length; i++) {
+      const pageEl = pages[i];
+      renderContainer.appendChild(pageEl);
+
+      const canvas = await html2canvas(pageEl, { scale: 2, backgroundColor: '#ffffff' });
+      const imgData = canvas.toDataURL('image/png');
+
+      if (i > 0) {
+        pdf.addPage();
+      }
+      pdf.addImage(imgData, 'PNG', 0, 0, pageWidth, pageHeight);
+
+      renderContainer.removeChild(pageEl);
+    }
+
+    document.body.removeChild(renderContainer);
+
+    pdf.save(`GrowSmart_${child.name}_健康報告_${today}.pdf`);
+    statusEl.textContent = '報告已下載完成！';
+  } catch (e) {
+    console.error(e);
+    statusEl.textContent = '產生報告失敗：' + e.message;
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -1593,7 +2424,11 @@ function initTabSwitcher() {
     overview: $('tab-content-overview'),
     chart: $('tab-content-chart'),
     logs: $('tab-content-logs'),
+    vision: $('tab-content-vision'),
     ai: $('tab-content-ai'),
+    report: $('tab-content-report'),
+    videos: $('tab-content-videos'),
+    settings: $('tab-content-settings'),
   };
 
   navItems.forEach(item => {
@@ -1619,6 +2454,15 @@ function initTabSwitcher() {
       // Render chart only when entering the chart tab to avoid sizing issues on hidden canvases
       if (targetTab === 'chart') {
         renderChart();
+      }
+      if (targetTab === 'vision') {
+        renderVisionTab();
+      }
+      if (targetTab === 'videos') {
+        renderVideoSummaries();
+      }
+      if (targetTab === 'settings') {
+        renderIdentities();
       }
 
       // Close mobile sidebar if open
@@ -1663,6 +2507,7 @@ async function init() {
   initAIChat();
   initMobileSidebar();
   initTabSwitcher();
+  initVideoStageFilter();
   initPctModal();
   initOverviewSubTabs();
   initLegalModal();

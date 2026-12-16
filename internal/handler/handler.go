@@ -30,6 +30,9 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/auth/facebook/callback", h.handleFacebookCallback)
 	mux.HandleFunc("/auth/line", h.handleLineLogin)
 	mux.HandleFunc("/auth/line/callback", h.handleLineCallback)
+	mux.HandleFunc("/auth/guest", h.handleGuestLogin)
+	mux.HandleFunc("/api/identities", h.AuthMiddleware(h.handleIdentities))
+	mux.HandleFunc("/api/identities/", h.AuthMiddleware(h.handleDeleteIdentity))
 
 	// Protected API routes
 	mux.HandleFunc("/api/children", h.AuthMiddleware(h.children))
@@ -39,6 +42,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/predict", h.handlePredict)       // public — no user data
 	mux.HandleFunc("/api/project", h.handleProject)       // public — no user data
 	mux.HandleFunc("/api/ai/ask", h.AuthMiddleware(h.handleAskAI))
+	mux.HandleFunc("/api/video-summaries", h.handleVideoSummaries) // public — curated content, not user data
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -127,6 +131,16 @@ func (h *Handler) childrenSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// /api/children/:id/vision[/:vid]
+	if parts[1] == "vision" {
+		if len(parts) == 2 {
+			h.visionRecords(w, r, childID)
+		} else {
+			h.visionRecordByID(w, r, childID, parts[2])
+		}
+		return
+	}
+
 	writeError(w, 404, "not found")
 }
 
@@ -210,6 +224,74 @@ func (h *Handler) measurementByID(w http.ResponseWriter, r *http.Request, childI
 		return
 	}
 	w.WriteHeader(204)
+}
+
+// ─── /api/children/:id/vision ───────────────────────────────────────────────
+
+func (h *Handler) visionRecords(w http.ResponseWriter, r *http.Request, childID string) {
+	switch r.Method {
+	case http.MethodGet:
+		vs, err := h.db.ListVisionRecords(childID)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, vs)
+
+	case http.MethodPost:
+		var req struct {
+			Date     string   `json:"date"`
+			LeftSph  *float64 `json:"leftSph"`
+			LeftCyl  *float64 `json:"leftCyl"`
+			RightSph *float64 `json:"rightSph"`
+			RightCyl *float64 `json:"rightCyl"`
+			Note     string   `json:"note"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, 400, "invalid JSON")
+			return
+		}
+		if req.Date == "" {
+			writeError(w, 400, "date required")
+			return
+		}
+		v, err := h.db.AddVisionRecord(childID, req.Date, req.LeftSph, req.LeftCyl, req.RightSph, req.RightCyl, req.Note)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 201, v)
+
+	default:
+		writeError(w, 405, "method not allowed")
+	}
+}
+
+func (h *Handler) visionRecordByID(w http.ResponseWriter, r *http.Request, childID, recordID string) {
+	if r.Method != http.MethodDelete {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	if err := h.db.DeleteVisionRecord(childID, recordID); err != nil {
+		writeError(w, 404, err.Error())
+		return
+	}
+	w.WriteHeader(204)
+}
+
+// ─── /api/video-summaries ────────────────────────────────────────────────────
+
+func (h *Handler) handleVideoSummaries(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, 405, "GET only")
+		return
+	}
+	vs, err := h.db.ListVideoSummaries()
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, vs)
 }
 
 // ─── /api/curves ──────────────────────────────────────────────────────────────

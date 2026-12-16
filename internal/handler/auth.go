@@ -2,13 +2,17 @@ package handler
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jimweng/growsmart/internal/db"
@@ -24,7 +28,7 @@ func baseURL() string {
 	if v := os.Getenv("BASE_URL"); v != "" {
 		return v
 	}
-	return "http://localhost:8090"
+	return "https://growsmarter.cc"
 }
 
 func googleConfig() *oauth2.Config {
@@ -67,6 +71,49 @@ func randomState() string {
 	b := make([]byte, 16)
 	rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// stateSecret signs OAuth CSRF state tokens. Generated once per process — restarting
+// the server invalidates any in-flight login, which is an acceptable tradeoff for
+// avoiding a cookie round-trip through the OAuth provider's domain (cookies set right
+// before a cross-site redirect get dropped by some browsers' anti-tracking protections,
+// e.g. Safari/WebKit ITP and LINE's in-app browser — this broke LINE login in practice).
+var stateSecret = func() []byte {
+	b := make([]byte, 32)
+	rand.Read(b)
+	return b
+}()
+
+// makeState returns a self-verifying CSRF token: nonce.timestamp.hmac.
+// No cookie is needed — the OAuth provider echoes this value back verbatim
+// in the callback's "state" query param, and we verify the signature here.
+func makeState() string {
+	nonce := randomState()
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	payload := nonce + "." + ts
+	mac := hmac.New(sha256.New, stateSecret)
+	mac.Write([]byte(payload))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	return payload + "." + sig
+}
+
+func verifyState(state string) bool {
+	parts := strings.SplitN(state, ".", 3)
+	if len(parts) != 3 {
+		return false
+	}
+	nonce, ts, sig := parts[0], parts[1], parts[2]
+	mac := hmac.New(sha256.New, stateSecret)
+	mac.Write([]byte(nonce + "." + ts))
+	expected := hex.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(sig), []byte(expected)) {
+		return false
+	}
+	tsInt, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return false
+	}
+	return time.Now().Unix()-tsInt <= 600 // 10 min expiry
 }
 
 // AuthMiddleware validates the session cookie and injects the user into context.
@@ -134,22 +181,12 @@ func (h *Handler) handleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "Google OAuth not configured")
 		return
 	}
-	state := randomState()
-	http.SetCookie(w, &http.Cookie{
-		Name:     "gs_oauth_state",
-		Value:    state,
-		Path:     "/",
-		MaxAge:   600,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
-	http.Redirect(w, r, cfg.AuthCodeURL(state, oauth2.AccessTypeOnline), http.StatusFound)
+	http.Redirect(w, r, cfg.AuthCodeURL(makeState(), oauth2.AccessTypeOnline), http.StatusFound)
 }
 
 func (h *Handler) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	cfg := googleConfig()
-	stateCookie, err := r.Cookie("gs_oauth_state")
-	if err != nil || stateCookie.Value != r.URL.Query().Get("state") {
+	if !verifyState(r.URL.Query().Get("state")) {
 		writeError(w, 400, "invalid OAuth state")
 		return
 	}
@@ -199,22 +236,12 @@ func (h *Handler) handleFacebookLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "Facebook OAuth not configured")
 		return
 	}
-	state := randomState()
-	http.SetCookie(w, &http.Cookie{
-		Name:     "gs_oauth_state",
-		Value:    state,
-		Path:     "/",
-		MaxAge:   600,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
-	http.Redirect(w, r, cfg.AuthCodeURL(state, oauth2.AccessTypeOnline), http.StatusFound)
+	http.Redirect(w, r, cfg.AuthCodeURL(makeState(), oauth2.AccessTypeOnline), http.StatusFound)
 }
 
 func (h *Handler) handleFacebookCallback(w http.ResponseWriter, r *http.Request) {
 	cfg := facebookConfig()
-	stateCookie, err := r.Cookie("gs_oauth_state")
-	if err != nil || stateCookie.Value != r.URL.Query().Get("state") {
+	if !verifyState(r.URL.Query().Get("state")) {
 		writeError(w, 400, "invalid OAuth state")
 		return
 	}
@@ -271,22 +298,12 @@ func (h *Handler) handleLineLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "LINE OAuth not configured")
 		return
 	}
-	state := randomState()
-	http.SetCookie(w, &http.Cookie{
-		Name:     "gs_oauth_state",
-		Value:    state,
-		Path:     "/",
-		MaxAge:   600,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
-	http.Redirect(w, r, cfg.AuthCodeURL(state), http.StatusFound)
+	http.Redirect(w, r, cfg.AuthCodeURL(makeState()), http.StatusFound)
 }
 
 func (h *Handler) handleLineCallback(w http.ResponseWriter, r *http.Request) {
 	cfg := lineConfig()
-	stateCookie, err := r.Cookie("gs_oauth_state")
-	if err != nil || stateCookie.Value != r.URL.Query().Get("state") {
+	if !verifyState(r.URL.Query().Get("state")) {
 		writeError(w, 400, "invalid OAuth state")
 		return
 	}
@@ -328,18 +345,118 @@ func fetchLINEUserInfo(accessToken string) (map[string]string, error) {
 	}, nil
 }
 
-// ─── Shared login finisher ────────────────────────────────────────────────────
+// ─── Guest login ────────────────────────────────────────────────────────────
 
-func (h *Handler) finishLogin(w http.ResponseWriter, r *http.Request, provider, providerID, email, name, avatarURL string) {
-	user, err := h.db.UpsertUser(provider, providerID, email, name, avatarURL)
+func (h *Handler) handleGuestLogin(w http.ResponseWriter, r *http.Request) {
+	h.finishLogin(w, r, "guest", randomState(), "", "訪客", "")
+}
+
+// ─── /api/identities ──────────────────────────────────────────────────────────
+
+func (h *Handler) handleIdentities(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromCtx(r)
+	ids, err := h.db.ListIdentities(user.ID)
 	if err != nil {
-		writeError(w, 500, "failed to save user: "+err.Error())
+		writeError(w, 500, err.Error())
 		return
 	}
-	// Assign any pre-existing unowned children to this user (first-login migration)
-	h.db.ClaimUnownedChildren(user.ID)
+	writeJSON(w, 200, ids)
+}
 
-	token, err := h.db.CreateSession(user.ID)
+func (h *Handler) handleDeleteIdentity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		writeError(w, 405, "DELETE only")
+		return
+	}
+	user, _ := userFromCtx(r)
+	provider := strings.TrimPrefix(r.URL.Path, "/api/identities/")
+	if provider == "" {
+		writeError(w, 400, "missing provider")
+		return
+	}
+	count, err := h.db.CountIdentities(user.ID)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	if count <= 1 {
+		writeError(w, 400, "至少需保留一個登入方式")
+		return
+	}
+	if err := h.db.DeleteIdentity(user.ID, provider); err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// ─── Shared login finisher ────────────────────────────────────────────────────
+
+// finishLogin resolves (provider, providerID) to a user account and starts a session.
+//
+// Three cases:
+//  1. This identity is already bound to a user -> log into that account.
+//  2. This identity is new, but the browser already has a valid session
+//     (e.g. a guest, or someone binding a second provider from settings) ->
+//     attach the new identity to the currently logged-in account. If that
+//     identity already owns a different (older, separate-login) account,
+//     merge that account's data into the current one instead of switching
+//     into it — otherwise "綁定" would silently log the user into their old
+//     account and hide whatever they'd built up under the current session.
+//  3. Otherwise -> create a brand-new account.
+func (h *Handler) finishLogin(w http.ResponseWriter, r *http.Request, provider, providerID, email, name, avatarURL string) {
+	existingUserID, err := h.db.FindIdentityUser(provider, providerID)
+	if err != nil {
+		writeError(w, 500, "lookup failed: "+err.Error())
+		return
+	}
+
+	var cur db.User
+	var loggedIn bool
+	if cookie, cerr := r.Cookie("gs_session"); cerr == nil {
+		if u, uerr := h.db.GetSessionUser(cookie.Value); uerr == nil {
+			cur, loggedIn = u, true
+		}
+	}
+
+	targetUserID := existingUserID
+	if loggedIn {
+		switch {
+		case existingUserID == "":
+			// New identity, already logged in -> bind it to the current account.
+			if err := h.db.LinkIdentity(cur.ID, provider, providerID, email, name, avatarURL); err != nil {
+				writeError(w, 500, "failed to link account: "+err.Error())
+				return
+			}
+			targetUserID = cur.ID
+		case existingUserID != cur.ID:
+			// Identity belongs to a different, separate account -> merge it
+			// into the current session's account rather than switching login.
+			if err := h.db.MergeUsers(cur.ID, existingUserID); err != nil {
+				writeError(w, 500, "failed to merge accounts: "+err.Error())
+				return
+			}
+			if err := h.db.LinkIdentity(cur.ID, provider, providerID, email, name, avatarURL); err != nil {
+				writeError(w, 500, "failed to link account: "+err.Error())
+				return
+			}
+			targetUserID = cur.ID
+		}
+	}
+
+	if targetUserID == "" {
+		user, err := h.db.CreateUserWithIdentity(provider, providerID, email, name, avatarURL)
+		if err != nil {
+			writeError(w, 500, "failed to save user: "+err.Error())
+			return
+		}
+		targetUserID = user.ID
+	}
+
+	// Assign any pre-existing unowned children to this user (first-login migration)
+	h.db.ClaimUnownedChildren(targetUserID)
+
+	token, err := h.db.CreateSession(targetUserID)
 	if err != nil {
 		writeError(w, 500, "failed to create session")
 		return
@@ -351,13 +468,6 @@ func (h *Handler) finishLogin(w http.ResponseWriter, r *http.Request, provider, 
 		MaxAge:   30 * 24 * 3600,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-	})
-	// Clear state cookie
-	http.SetCookie(w, &http.Cookie{
-		Name:   "gs_oauth_state",
-		Value:  "",
-		Path:   "/",
-		MaxAge: -1,
 	})
 	http.Redirect(w, r, "/", http.StatusFound)
 }
