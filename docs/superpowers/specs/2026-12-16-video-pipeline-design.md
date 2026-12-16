@@ -294,7 +294,7 @@ worker 讀取回應的 `structured_output`。`--tools ""` 讓影片內容即使�
 | `video-worker approve\|reject <analysis_id>` | 審核 |
 
 **規則**
-- **掃描：** 讀取 `https://www.youtube.com/feeds/videos.xml?channel_id=…`，只收連結為 `/watch` 的影片，略過 Shorts。RSS 只含近期影片，較舊的用 `add` 加入。
+- **掃描：** 讀取 `https://www.youtube.com/feeds/videos.xml?playlist_id=UULF…`（`…` 是頻道 ID 去掉開頭 `UC`），這個 feed 只含長影片。一般的頻道 feed 只有 15 筆且混入大量 Shorts：2026-12-16 實測兩個頻道各剩 6、7 支長影片，UULF 則各有 15 支。UULF 沒有官方文件，所以仍只收連結為 `/watch` 的影片；若讀取失敗就報錯，不會靜默略過。較舊的影片用 `add` 加入，但 `/shorts/` 網址會被拒絕。
 - **去重：** 以 `youtube_id` 唯一鍵判斷，不比對標題，因為標題可能會改。
 - **單一執行：** 以 Postgres advisory lock 確保同時只有一個 worker。
 - **NotebookLM 登入：** 開始摘要前先檢查。失效時整批中止、以非零代碼結束並顯示通知，不增加影片的失敗次數。stock analysis 曾因未檢查而靜默失敗一週。
