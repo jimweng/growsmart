@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["primary_topic", "secondary_topics", "age_stages", "evidence_basis", "parenting_relevance", "growth_links", "medical_advice", "tags", "card_summary"],
+  "properties": {
+    "primary_topic": {"type": "string", "enum": ["health_care", "development", "emotion", "discipline", "communication", "social_safety", "learning", "digital_ai", "family", "parent_wellbeing", "other"]},
+    "secondary_topics": {"type": "array", "maxItems": 2, "items": {"type": "string", "enum": ["health_care", "development", "emotion", "discipline", "communication", "social_safety", "learning", "digital_ai", "family", "parent_wellbeing"]}},
+    "age_stages": {"type": "array", "maxItems": 4, "items": {"type": "string", "enum": ["嬰幼兒", "幼兒園", "國小", "青春期"]}},
+    "evidence_basis": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string", "enum": ["research", "professional", "personal"]}},
+    "parenting_relevance": {"type": "string", "enum": ["high", "medium", "low"]},
+    "growth_links": {"type": "array", "maxItems": 6, "items": {"type": "string", "enum": ["height", "weight", "nutrition", "sleep", "exercise", "vision"]}},
+    "medical_advice": {"type": "boolean"},
+    "tags": {"type": "array", "minItems": 3, "maxItems": 5, "items": {"type": "string"}},
+    "card_summary": {"type": "string"}
+  }
+}
