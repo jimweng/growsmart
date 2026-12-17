@@ -86,5 +86,5 @@
 
 ### ✅ 10. Google / Facebook / LINE OAuth 登入
 * 三方 OAuth 2.0 實作，session 30 天，HttpOnly cookie
-* 首次登入自動繼承既有孩子資料（ClaimUnownedChildren）
+* ~~首次登入自動繼承既有孩子資料~~（2026-12-17 移除：會把無主資料交給任何登入者）
 * 各用戶資料完全隔離（所有查詢帶 user_id 條件）

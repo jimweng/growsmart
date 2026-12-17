@@ -484,9 +484,6 @@ func (h *Handler) finishLogin(w http.ResponseWriter, r *http.Request, provider, 
 		targetUserID = user.ID
 	}
 
-	// Assign any pre-existing unowned children to this user (first-login migration)
-	h.db.ClaimUnownedChildren(targetUserID)
-
 	token, err = h.db.CreateSession(targetUserID)
 	if err != nil {
 		writeError(w, 500, "failed to create session")

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -267,5 +268,35 @@ func TestGuestLoginKeepsAnExistingSession(t *testing.T) {
 	}
 	if got := providers(t, srv, s); got != "guest" {
 		t.Errorf("identities = %s, want a single guest", got)
+	}
+}
+
+// Children without an owner (from before accounts existed) must never be handed
+// to whoever happens to log in next.
+func TestLoginDoesNotClaimUnownedChildren(t *testing.T) {
+	srv := newServer(t)
+	pool, err := sql.Open("postgres", "host=127.0.0.1 port="+os.Getenv("GROWSMART_TEST_DB_PORT")+
+		" user=growsmart password=growsmart dbname=growsmart_test sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var id string
+	if err := pool.QueryRow(`INSERT INTO children (name, gender, birth_date)
+		VALUES ('unowned', 'male', '2020-01-01') RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Exec(`DELETE FROM children WHERE id=$1`, id)
+
+	rec := do(srv, "GET", "/api/children", guest(t, srv), "")
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), id) {
+		t.Fatalf("guest received an unowned child: %d %s", rec.Code, rec.Body)
+	}
+	var owner sql.NullString
+	if err := pool.QueryRow(`SELECT user_id FROM children WHERE id=$1`, id).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	if owner.Valid {
+		t.Fatalf("login assigned the unowned child to %s", owner.String)
 	}
 }

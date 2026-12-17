@@ -371,13 +371,6 @@ func (d *DB) DeleteSession(token string) error {
 	return err
 }
 
-// ClaimUnownedChildren assigns all children without an owner to the given user.
-// Called once for the first user who logs in, to preserve existing data.
-func (d *DB) ClaimUnownedChildren(userID string) error {
-	_, err := d.pool.Exec(`UPDATE children SET user_id=$1 WHERE user_id IS NULL`, userID)
-	return err
-}
-
 // MergeUsers folds dropID's account into keepID's: all children (and their
 // measurements/vision/AI history via FK) and identities move to keepID, then
 // the now-empty dropID account is deleted. Used when a user binds a provider
