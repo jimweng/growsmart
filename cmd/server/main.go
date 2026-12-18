@@ -9,6 +9,16 @@ import (
 	"github.com/jimweng/growsmart/internal/handler"
 )
 
+// noCache tells the browser and any CDN (Cloudflare) in front of us not to cache
+// static assets — without it, deploys can sit invisible behind a stale edge cache
+// for hours since web/app.js has no version-busting filename.
+func noCache(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		next.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	database, err := db.Connect()
 	if err != nil {
@@ -21,7 +31,9 @@ func main() {
 	h := handler.New(database)
 	mux := http.NewServeMux()
 	h.Register(mux)
-	mux.Handle("/", http.FileServer(http.Dir("web")))
+
+	fs := http.FileServer(http.Dir("web"))
+	mux.Handle("/", noCache(fs))
 
 	port := os.Getenv("PORT")
 	if port == "" {

@@ -1,4 +1,6 @@
 growsmart
+/claude-proxy
+/video-worker
 *.exe
 *.out
 .DS_Store
