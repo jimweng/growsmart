@@ -10,7 +10,7 @@
 - `growsmarter.cc` 不再依賴家裡的 Mac mini 2014。
 - 孩子的資料放在有備份的 Postgres。
 - 家長在同一個產品裡，能看成長紀錄、育兒影片，以及學校與安親班地圖。
-- 低流量時，正式環境每月固定費用約 US$1–5；開發機另計。
+- 低流量時，正式環境每月固定費用約 US$1–5；開發用公司電腦，不另付費。
 - 開發機與正式環境分開：程式推上 GitHub，經使用者確認後自動部署。
 
 **第一版原則：** 少收孩子的資料、不開放 AI 聊天、孩子的資料不用於廣告或商品推薦。
@@ -51,7 +51,7 @@
  ├─ growsmarter.cc      → Cloudflare Worker → Cloud Run（新加坡）→ Neon（新加坡）
  └─ map.growsmarter.cc  → Cloudflare 靜態檔（地圖頁 + 12 區 JSON）
 
-開發機（關機不影響網站）
+開發機：公司電腦（關機不影響網站）
  └─ Claude Code、agy → push 分支 → GitHub 測試 → 使用者合併 → Cloud Run
 
 Mac（關機不影響網站）
@@ -86,22 +86,28 @@ Mac（關機不影響網站）
 
 ### 開發機
 
-先試 Oracle；申請不到、被收回或不穩定時改用 GCP。程式都在 GitHub，更換開發機不影響網站。
+使用公司電腦開發，不另租主機。程式都在 GitHub，日後更換開發機不影響網站。
 
-| 選項 | 規格 | 每月估算 | 適合 |
-|---|---|---:|---|
-| Oracle Always Free（先試） | 2 核心、12 GB、Arm | $0 | 不想先花錢；閒置可能被收回 |
-| GCP 新加坡，用時才開 | 2 核心、8 GB、50 GB 硬碟 | 80 小時約 $13；160 小時約 $20 | 每天固定用幾小時 |
-| AWS Lightsail | 2 核心、8 GB、160 GB 硬碟 | $44 | agent 需要整晚執行 |
+**開工前提：** 公司已同意在公司電腦開發這個個人專案，且勞動合約沒有讓公司取得程式權利的條款（智慧財產、兼職、設備使用）。最好有書面確認。不允許或不確定時，改用備案。
 
-GCP 主機單價來自第三方網站，硬碟與 IP 為估算，建立前以官方計算機確認。每月開機約 440 小時以上，Lightsail 較便宜。
-
-- [ ] **[使用者]** 建立開發機，登入 Tailscale、Claude Code、agy 與 GitHub。agy 在遠端會顯示網址，於自己的電腦完成登入。
-- [ ] SSH 只允許從 Tailscale 連入，雲端防火牆不對外開放 22 port。先確認 Tailscale 連線正常，並確認雲端主控台可以救援，再關閉對外 SSH。
-- [ ] 以一般使用者帳號執行 agent，不用 root。長時間工作放在 `tmux`；關機仍會中斷。
+- [ ] **[使用者]** 確認公司規定與合約，保留同意紀錄。
+- [ ] **[使用者]** 安裝 Git、Go 1.25、Docker、Node 20、`gh`、Claude Code、agy。Windows 在 WSL2 中開發。
+- [ ] 私人與公司完全分開：自己的 GitHub 帳號、自己的 Claude 訂閱，不用公司的 AI 授權；專案放在獨立資料夾，不和公司程式混用。
 - [ ] 使用訂閱登入，不設定 `ANTHROPIC_API_KEY`；usage credits 關閉或設定每月上限。以 `/status` 確認。
-- [ ] 使用 GCP 時設定每晚自動關機。關機後硬碟仍會收費。
-- [ ] **不放**正式資料庫連線字串、加密金鑰、備份或孩子的資料。
+- [ ] **不放**正式資料庫連線字串、加密金鑰、`.env`、備份或孩子的資料，只用假資料。
+- [ ] 不從公司電腦直接部署；部署只經 GitHub Actions 與使用者核准。
+- [ ] 每天 push 工作分支。電腦收回或更換時，撤銷該電腦上的 GitHub token 與登入。
+- [ ] 遵守公司上班時間的規定。
+
+**備案（公司不允許時）：**
+
+| 選項 | 規格 | 每月估算 | 說明 |
+|---|---|---:|---|
+| OVH VPS-3 新加坡，月繳 | 6 核心、12 GB | 約 US$12.3，未稅 | 固定月費，忘記關機不會多收；客服慢、CPU 可能不穩；取消要在後台正式取消 |
+| GCP `e2-standard-2` 新加坡 | 2 核心、8 GB | 每月 154 小時約 $19 | 按小時計費，要記得關機 |
+| GitHub Codespaces 2 核心 | 2 核心、8 GB | 前 60 小時免費，之後每小時 $0.18 | 閒置 30 分鐘關機，最長 12 小時 |
+
+Oracle 帳號已被終止，不再使用。Mac mini 負責 `twseradar.org` 正式環境，負載已高，不再加跑 growsmart 的容器。使用雲端主機時，只經 Tailscale 連入，不對外開放 22 port，以一般使用者執行 agent，長時間工作放在 `tmux`。
 
 ### 部署權限
 
@@ -204,7 +210,7 @@ GCP 主機單價來自第三方網站，硬碟與 IP 為估算，建立前以官
 - [ ] 設定第 3 節「部署權限」列出的分支保護、GitHub token 與 Workload Identity Federation。**[使用者]** 核准權限設定。
 - [ ] 新增 `.github/workflows/ci.yml`：PR 時執行 `go vet`、測試（使用暫時的 Postgres 16）與映像檔建置。
 - [ ] 新增 `.github/workflows/deploy.yml`：
-  - `main` 更新後建置 `linux/amd64` 映像檔，以 commit SHA 標記，上傳 Artifact Registry。**Oracle 是 Arm，不從開發機直接上傳正式映像檔。**
+  - `main` 更新後建置 `linux/amd64` 映像檔，以 commit SHA 標記，上傳 Artifact Registry。**不從開發機直接上傳正式映像檔。**
   - 以 Cloud Run Job 執行 `cmd/migrate`，成功才部署 staging；GitHub 不接觸資料庫密碼。
   - 正式環境使用 GitHub Environment，由使用者核准後才執行正式 migration 與部署。
   - 同一環境一次只執行一個部署。先部署不接流量的新版本，檢查 `/healthz` 後才切換。
@@ -358,7 +364,7 @@ AI 不回答育兒問題，只幫家長找到已審核的影片。
 | Cloudflare | $0 | Worker 免費版每日 100,000 次；靜態檔請求不另計 |
 | Claude API | $0 | 第一版不使用；影片分類在 Mac 執行。開放自由提問後再估算 |
 
-**正式環境合計約 US$1–5。** 開發機另計：Oracle $0、GCP 約 $13–20、Lightsail $44。Claude Code 與 agy 共用現有訂閱額度；Tailscale 個人版免費。
+**正式環境合計約 US$1–5。** 開發用公司電腦，不另付費；備案 OVH 約 $12.3／月。Claude Code 與 agy 共用現有訂閱額度。
 
 Cloud Run 超過免費額度會開始收費，不會自動停止。不含稅、網域續約與異地備份空間。上線一個月後以實際帳單修正。
 
@@ -370,7 +376,8 @@ Cloud Run 超過免費額度會開始收費，不會自動停止。不含稅、�
 | 加密金鑰遺失或外洩 | 離線備份、限制存取、金鑰版本與更換演練 |
 | 管理帳號被盜 | passkey 或雙重驗證、限權服務帳號、異常警示 |
 | agent 誤改或部署錯誤程式 | 只能推分支、測試必過、使用者核准、保留前一版 |
-| 開發機被入侵或被收回 | 只經 Tailscale 連入、不放正式資料；工作常推到 GitHub |
+| 開發機被入侵或被收回 | 不放正式資料與金鑰；工作每天推到 GitHub；收回時撤銷 token |
+| 公司主張程式權利 | 開工前確認合約與公司同意；帳號、資料夾與公司工作分開 |
 | 影片太少或找錯內容 | 先用按鈕和搜尋，記錄缺少的主題；不用 AI 補答案 |
 | Neon 休眠造成首次開啟較慢 | 測試環境先量測；無法接受時才關閉休眠 |
 | 地圖資料過期或比對錯誤 | 顯示日期和來源、保留證據連結、提供回報 |
@@ -379,7 +386,7 @@ Cloud Run 超過免費額度會開始收費，不會自動停止。不含稅、�
 
 ## 13. 執行順序與開放條件
 
-1. 階段 0：上線前修改。可先在 Mac 進行；開發機可隨時加入，不是前置條件
+1. 階段 0：上線前修改，在公司電腦進行
 2. 階段 3：發布地圖，風險最低，可以先熟悉 Cloudflare 部署
 3. 階段 1：測試環境
 4. 階段 2：搬移與切換
@@ -398,5 +405,5 @@ Cloud Run 超過免費額度會開始收費，不會自動停止。不含稅、�
 - [Cloud Run 密鑰](https://docs.cloud.google.com/run/docs/configuring/services/secrets)、[容器關閉行為](https://docs.cloud.google.com/run/docs/reference/container-contract)、[Cloud Run 價格](https://cloud.google.com/run/pricing)
 - [Cloudflare Workers 價格](https://developers.cloudflare.com/workers/platform/pricing/)、[靜態檔計費](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)
 - [個人資料保護法](https://law.moj.gov.tw/LawClass/LawAll.aspx?PCode=I0050021)、[施行細則](https://law.moj.gov.tw/LawClass/LawAll.aspx?PCode=I0050022)、[OWASP 多租戶安全](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html)
-- [Oracle 免費方案](https://docs.oracle.com/en-us/iaas/Content/FreeTier/resourceref.htm)、[Lightsail 價格](https://aws.amazon.com/lightsail/pricing/)、[GCP VM 第三方價格](https://gcloud-compute.com/e2-standard-2.html)、[Tailscale 價格](https://tailscale.com/pricing)
+- [OVHcloud VPS](https://www.ovhcloud.com/asia/vps/)、[Codespaces 計費](https://docs.github.com/en/billing/concepts/product-billing/github-codespaces)、[GCP VM 第三方價格](https://gcloud-compute.com/e2-standard-2.html)
 - [Claude Code 登入方式](https://code.claude.com/docs/en/authentication)、[Claude Code 費用管理](https://code.claude.com/docs/en/costs)、[agy 安裝與登入](https://antigravity.google/docs/cli/install)
